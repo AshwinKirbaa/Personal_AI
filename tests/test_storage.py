@@ -112,3 +112,11 @@ def test_delete_all_local_data_clears_mail_cursor_and_work(tmp_path: Path) -> No
     assert store.pending_alert_count() == 0
     assert unrelated.read_text(encoding="utf-8") == "keep"
 
+
+def test_get_email_returns_exact_message_or_none(tmp_path: Path) -> None:
+    store = open_storage(tmp_path / "mail.sqlite3")
+    store.save_processed_email(email(), "history-10", alert_required=True)
+
+    assert store.get_email("msg-1") == email()
+    assert store.get_email("missing") is None
+

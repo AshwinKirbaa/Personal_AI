@@ -188,6 +188,12 @@ class Storage:
         ).fetchall()
         return [self._stored_email(row) for row in rows]
 
+    def get_email(self, message_id: str) -> StoredEmail | None:
+        row = self._db.execute(
+            "SELECT * FROM emails WHERE message_id = ?", (message_id,)
+        ).fetchone()
+        return None if row is None else self._stored_email(row)
+
     def delete_all_local_data(self) -> None:
         with self._db:
             self._db.execute("DELETE FROM pending_alerts")
