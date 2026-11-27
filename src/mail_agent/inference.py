@@ -1,5 +1,7 @@
 import asyncio
 import json
+import os
+import signal
 import subprocess
 from typing import Any
 
@@ -29,7 +31,7 @@ class InferenceRunner:
         self,
         command: tuple[str, ...],
         *,
-        timeout_seconds: float = 120,
+        timeout_seconds: float = 180,
         max_input_chars: int = 100_000,
     ) -> None:
         if not command:
@@ -55,14 +57,15 @@ class InferenceRunner:
                     stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
+                    creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+                    start_new_session=os.name != "nt",
                 )
                 try:
                     stdout, stderr = await asyncio.to_thread(
                         self._process.communicate, payload, self._timeout
                     )
                 except subprocess.TimeoutExpired as exc:
-                    self._process.kill()
-                    await asyncio.to_thread(self._process.wait)
+                    _kill_process_tree(self._process)
                     raise InferenceError("local model timed out") from exc
                 if self._process.returncode != 0:
                     detail = stderr.decode("utf-8", errors="replace").strip()
@@ -75,10 +78,35 @@ class InferenceRunner:
                 except (ValidationError, ValueError) as exc:
                     raise InferenceError("local model returned invalid JSON") from exc
             finally:
+                if self._process and self._process.returncode is None:
+                    _kill_process_tree(self._process)
                 self._process = None
 
     async def close(self) -> None:
         if self._process and self._process.returncode is None:
-            self._process.kill()
-            await asyncio.to_thread(self._process.wait)
+            _kill_process_tree(self._process)
         self._process = None
+
+
+def _kill_process_tree(process: subprocess.Popen[bytes]) -> None:
+    if process.poll() is not None:
+        return
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+            timeout=10,
+        )
+    else:
+        try:
+            os.killpg(os.getpgid(process.pid), signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    if process.poll() is None:
+        process.kill()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        pass

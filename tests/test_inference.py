@@ -1,4 +1,6 @@
 import sys
+import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -81,4 +83,66 @@ def test_constructing_runner_does_not_import_or_start_model_runtime() -> None:
 
     assert runner.active_pid is None
     assert {"llama_cpp", "ollama"}.isdisjoint(set(sys.modules) - before)
+
+
+def process_exists(pid: int) -> bool:
+    result = subprocess.run(
+        ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return f'"{pid}"' in result.stdout
+
+
+@pytest.mark.asyncio
+async def test_timeout_kills_wrapper_child_process_tree(tmp_path: Path) -> None:
+    pid_file = tmp_path / "child.pid"
+    wrapper = script(
+        tmp_path,
+        "tree_model.py",
+        "import pathlib,subprocess,sys,time\n"
+        "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)'])\n"
+        f"pathlib.Path(r'{pid_file}').write_text(str(child.pid))\n"
+        "time.sleep(30)\n",
+    )
+    runner = InferenceRunner((sys.executable, str(wrapper)), timeout_seconds=0.2)
+
+    with pytest.raises(InferenceError, match="timed out"):
+        await runner.run(InferenceRequest(task="summarize", content="hello"))
+
+    child_pid = int(pid_file.read_text())
+    for _ in range(20):
+        if not process_exists(child_pid):
+            break
+        time.sleep(0.05)
+    assert process_exists(child_pid) is False
+
+
+@pytest.mark.asyncio
+async def test_cancellation_kills_wrapper_child_process_tree(tmp_path: Path) -> None:
+    pid_file = tmp_path / "cancel-child.pid"
+    wrapper = script(
+        tmp_path,
+        "cancel_tree_model.py",
+        "import pathlib,subprocess,sys,time\n"
+        "child=subprocess.Popen([sys.executable,'-c','import time; time.sleep(30)'])\n"
+        f"pathlib.Path(r'{pid_file}').write_text(str(child.pid))\n"
+        "time.sleep(30)\n",
+    )
+    runner = InferenceRunner((sys.executable, str(wrapper)), timeout_seconds=30)
+    task = __import__("asyncio").create_task(
+        runner.run(InferenceRequest(task="summarize", content="hello"))
+    )
+    for _ in range(100):
+        if pid_file.exists():
+            break
+        await __import__("asyncio").sleep(0.01)
+
+    task.cancel()
+    with pytest.raises(__import__("asyncio").CancelledError):
+        await task
+
+    child_pid = int(pid_file.read_text())
+    assert process_exists(child_pid) is False
 

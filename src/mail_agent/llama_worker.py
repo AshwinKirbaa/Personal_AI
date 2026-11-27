@@ -1,6 +1,6 @@
 import argparse
 import json
-import os
+import secrets
 import socket
 import subprocess
 import sys
@@ -11,6 +11,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from pydantic import BaseModel, Field, ValidationError
 
 from mail_agent.inference import InferenceRequest, InferenceResult
 
@@ -31,6 +33,22 @@ class LlamaWorkerConfig:
     max_tokens: int = 512
     startup_timeout_seconds: float = 45
     request_timeout_seconds: float = 120
+    child_pid_file: Path | None = None
+
+
+class _ClassificationResult(BaseModel):
+    category: str = Field(pattern="^(internship|interview|deadline|login|account|security|personal|promotion|spam|suspicious|unknown)$")
+    importance: str = Field(pattern="^(low|medium|high|critical)$")
+    summary: str = Field(min_length=1)
+    relevant_content: str = Field(min_length=1)
+    deadline: str | None = None
+    required_action: str | None = None
+    safety_warnings: list[str]
+
+
+class _EvidenceAnswer(BaseModel):
+    answer: str = Field(min_length=1)
+    source_ids: list[str]
 
 
 def schema_for_task(task: str) -> dict[str, Any]:
@@ -40,8 +58,8 @@ def schema_for_task(task: str) -> dict[str, Any]:
             "properties": {
                 "category": {"type": "string", "enum": _CATEGORIES},
                 "importance": {"type": "string", "enum": _IMPORTANCE},
-                "summary": {"type": "string"},
-                "relevant_content": {"type": "string"},
+                "summary": {"type": "string", "minLength": 1},
+                "relevant_content": {"type": "string", "minLength": 1},
                 "deadline": {
                     "anyOf": [
                         {"type": "string", "format": "date-time"},
@@ -68,7 +86,7 @@ def schema_for_task(task: str) -> dict[str, Any]:
         return {
             "type": "object",
             "properties": {
-                "answer": {"type": "string"},
+                "answer": {"type": "string", "minLength": 1},
                 "source_ids": {"type": "array", "items": {"type": "string"}},
             },
             "required": ["answer", "source_ids"],
@@ -77,7 +95,71 @@ def schema_for_task(task: str) -> dict[str, Any]:
     raise ValueError(f"unsupported inference task: {task}")
 
 
-def build_chat_request(request: InferenceRequest, *, max_tokens: int) -> dict[str, Any]:
+def bound_content(request: InferenceRequest, *, max_chars: int) -> str:
+    if len(request.content) <= max_chars:
+        return request.content
+    try:
+        content = json.loads(request.content)
+    except json.JSONDecodeError:
+        return request.content[:max_chars]
+    if request.task == "classify_and_summarize_email":
+        bounded = dict(content)
+        bounded["body"] = str(bounded.get("body", ""))[: max_chars // 2]
+        bounded["attachment_findings"] = [
+            str(item)[:500] for item in bounded.get("attachment_findings", [])[:5]
+        ]
+        serialized = json.dumps(bounded, ensure_ascii=False)
+        while len(serialized) > max_chars:
+            if bounded["body"]:
+                bounded["body"] = bounded["body"][: max(0, len(bounded["body"]) - 200)]
+            elif bounded["attachment_findings"]:
+                bounded["attachment_findings"].pop()
+            else:
+                break
+            serialized = json.dumps(bounded, ensure_ascii=False)
+        return serialized
+    if request.task == "answer_from_email_evidence":
+        evidence = content.get("evidence", [])
+        bounded_records = []
+        for item in evidence:
+            record = {
+                key: item.get(key)
+                for key in ("message_id", "subject", "sender", "received_at", "summary")
+                if key in item
+            }
+            record["relevant_content"] = str(item.get("relevant_content", ""))
+            bounded_records.append(record)
+        bounded = {"question": content.get("question", ""), "evidence": bounded_records}
+        serialized = json.dumps(bounded, ensure_ascii=False)
+        while len(serialized) > max_chars:
+            candidates = [record for record in bounded_records if record["relevant_content"]]
+            if candidates:
+                longest = max(candidates, key=lambda record: len(record["relevant_content"]))
+                longest["relevant_content"] = longest["relevant_content"][: max(0, len(longest["relevant_content"]) - 200)]
+            else:
+                verbose = [
+                    (record, key)
+                    for record in bounded_records
+                    for key in ("summary", "subject")
+                    if len(str(record.get(key, ""))) > 40
+                ]
+                if verbose:
+                    record, key = max(verbose, key=lambda item: len(str(item[0][item[1]])))
+                    record[key] = str(record[key])[:40]
+                elif len(bounded_records) > 1:
+                    bounded_records.pop()
+                elif bounded["question"]:
+                    bounded["question"] = str(bounded["question"])[: max(0, len(str(bounded["question"])) - 50)]
+                else:
+                    break
+            serialized = json.dumps(bounded, ensure_ascii=False)
+        return serialized
+    return request.content[:max_chars]
+
+
+def build_chat_request(
+    request: InferenceRequest, *, max_tokens: int, max_input_chars: int = 12_000
+) -> dict[str, Any]:
     if request.task == "classify_and_summarize_email":
         instruction = (
             "Classify and summarize only from the supplied email evidence. "
@@ -100,7 +182,7 @@ def build_chat_request(request: InferenceRequest, *, max_tokens: int) -> dict[st
         "model": "local",
         "messages": [
             {"role": "system", "content": instruction},
-            {"role": "user", "content": f"/no_think\n{request.content}"},
+            {"role": "user", "content": f"/no_think\n{bound_content(request, max_chars=max_input_chars)}"},
         ],
         "temperature": 0,
         "max_tokens": max_tokens,
@@ -127,12 +209,36 @@ def _read_json(response: Any) -> dict[str, Any]:
         return json.loads(response.read())
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def direct_urlopen() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
+
+
+def _validate_task_data(task: str, data: Any) -> dict[str, Any]:
+    try:
+        if task == "classify_and_summarize_email":
+            return _ClassificationResult.model_validate(data).model_dump()
+        if task == "answer_from_email_evidence":
+            return _EvidenceAnswer.model_validate(data).model_dump()
+    except ValidationError as exc:
+        raise ValueError("local model returned invalid task result") from exc
+    raise ValueError(f"unsupported inference task: {task}")
+
+
+def write_result(result: InferenceResult, stream: Any) -> None:
+    stream.write(result.model_dump_json().encode("utf-8"))
+
+
 def run_job(
     request: InferenceRequest,
     config: LlamaWorkerConfig,
     *,
     popen: Callable[..., Any] = subprocess.Popen,
-    urlopen: Callable[..., Any] = urllib.request.urlopen,
+    urlopen: Callable[..., Any] | None = None,
     choose_port: Callable[[], int] = _choose_port,
     sleep: Callable[[float], None] = time.sleep,
 ) -> InferenceResult:
@@ -140,13 +246,16 @@ def run_job(
         raise ValueError(f"llama-server not found: {config.server}")
     if not config.model.is_file():
         raise ValueError(f"model not found: {config.model}")
+    if urlopen is None:
+        urlopen = direct_urlopen().open
     port = choose_port()
+    api_key = secrets.token_urlsafe(24)
     command = [
         str(config.server), "-m", str(config.model),
         "--host", "127.0.0.1", "--port", str(port),
         "-t", str(config.threads), "-c", str(config.context_size),
         "--reasoning", "off", "--reasoning-budget", "0",
-        "--jinja", "--log-disable",
+        "--jinja", "--log-disable", "--api-key", api_key,
     ]
     process = popen(
         command,
@@ -155,17 +264,19 @@ def run_job(
         stderr=subprocess.DEVNULL,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     )
-    child_pid_file = os.environ.get("MAIL_AGENT_CHILD_PID_FILE")
-    if child_pid_file:
-        Path(child_pid_file).write_text(str(process.pid), encoding="ascii")
     try:
+        if config.child_pid_file:
+            config.child_pid_file.write_text(str(process.pid), encoding="ascii")
         health_url = f"http://127.0.0.1:{port}/health"
         deadline = time.monotonic() + config.startup_timeout_seconds
         while True:
             if process.poll() is not None:
                 raise RuntimeError("llama-server exited during startup")
             try:
-                health = _read_json(urlopen(health_url, timeout=1))
+                health_request = urllib.request.Request(
+                    health_url, headers={"Authorization": f"Bearer {api_key}"}
+                )
+                health = _read_json(urlopen(health_request, timeout=1))
                 if health.get("status") == "ok":
                     break
             except (OSError, urllib.error.URLError, json.JSONDecodeError):
@@ -175,12 +286,22 @@ def run_job(
             sleep(0.1)
 
         payload = json.dumps(
-            build_chat_request(request, max_tokens=config.max_tokens)
+            build_chat_request(
+                request,
+                max_tokens=config.max_tokens,
+                max_input_chars=max(
+                    512,
+                    config.context_size * 4 - config.max_tokens * 4 - 1024,
+                ),
+            )
         ).encode("utf-8")
         http_request = urllib.request.Request(
             f"http://127.0.0.1:{port}/v1/chat/completions",
             data=payload,
-            headers={"Content-Type": "application/json"},
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}",
+            },
             method="POST",
         )
         response = _read_json(
@@ -188,7 +309,7 @@ def run_job(
         )
         content = response["choices"][0]["message"]["content"]
         try:
-            data = json.loads(content)
+            data = _validate_task_data(request.task, json.loads(content))
         except (TypeError, json.JSONDecodeError) as exc:
             raise ValueError("local model returned invalid JSON content") from exc
         return InferenceResult(model=config.model.stem, data=data)
@@ -209,6 +330,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--context-size", type=int, default=4096)
     parser.add_argument("--max-tokens", type=int, default=512)
+    parser.add_argument("--child-pid-file", type=Path, default=None)
     return parser
 
 
@@ -223,9 +345,10 @@ def main(argv: list[str] | None = None) -> int:
             threads=args.threads,
             context_size=args.context_size,
             max_tokens=args.max_tokens,
+            child_pid_file=args.child_pid_file,
         ),
     )
-    sys.stdout.write(result.model_dump_json())
+    write_result(result, sys.stdout.buffer)
     return 0
 
 

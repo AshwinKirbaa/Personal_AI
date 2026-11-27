@@ -1,14 +1,19 @@
 import json
+import io
+import os
 from pathlib import Path
 
 import pytest
 
-from mail_agent.inference import InferenceRequest
+from mail_agent.inference import InferenceRequest, InferenceResult
 from mail_agent.llama_worker import (
     LlamaWorkerConfig,
     build_chat_request,
     run_job,
     schema_for_task,
+    bound_content,
+    direct_urlopen,
+    write_result,
 )
 
 
@@ -56,6 +61,67 @@ def test_chat_request_disables_thinking_and_constrains_json() -> None:
     assert "/no_think" in request["messages"][1]["content"]
 
 
+def test_bound_content_preserves_valid_json_and_evidence_ids() -> None:
+    content = json.dumps(
+        {
+            "question": "What is required?",
+            "evidence": [
+                {"message_id": "m1", "subject": "One", "relevant_content": "x" * 5000},
+                {"message_id": "m2", "subject": "Two", "relevant_content": "y" * 5000},
+            ],
+        }
+    )
+
+    bounded = bound_content(
+        InferenceRequest(task="answer_from_email_evidence", content=content),
+        max_chars=1000,
+    )
+    parsed = json.loads(bounded)
+
+    assert len(bounded) <= 1000
+    assert [item["message_id"] for item in parsed["evidence"]] == ["m1", "m2"]
+
+
+def test_bound_content_many_records_is_always_valid_and_bounded() -> None:
+    content = json.dumps(
+        {
+            "question": "Find the relevant message",
+            "evidence": [
+                {"message_id": f"m{index}", "subject": "x" * 200, "relevant_content": ""}
+                for index in range(30)
+            ],
+        }
+    )
+
+    bounded = bound_content(
+        InferenceRequest(task="answer_from_email_evidence", content=content),
+        max_chars=600,
+    )
+
+    parsed = json.loads(bounded)
+    assert len(bounded) <= 600
+    assert parsed["evidence"]
+
+
+def test_direct_urlopen_ignores_configured_proxy(monkeypatch) -> None:
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.invalid:8080")
+    opener = direct_urlopen()
+
+    proxy_handlers = [handler for handler in opener.handlers if hasattr(handler, "proxies")]
+    assert not proxy_handlers or all(handler.proxies == {} for handler in proxy_handlers)
+
+
+def test_utf8_result_writer_handles_multilingual_output() -> None:
+    stream = io.BytesIO()
+
+    write_result(
+        InferenceResult(model="qwen", data={"answer": "café नमस्ते", "source_ids": ["m1"]}),
+        stream,
+    )
+
+    assert json.loads(stream.getvalue().decode("utf-8"))["data"]["answer"] == "café नमस्ते"
+
+
 class Response:
     def __init__(self, payload: dict) -> None:
         self.payload = payload
@@ -75,6 +141,7 @@ class Process:
         self.returncode = None
         self.terminated = False
         self.killed = False
+        self.pid = 12345
 
     def poll(self):
         return self.returncode
@@ -153,5 +220,45 @@ def test_run_job_terminates_server_when_response_is_invalid(tmp_path: Path) -> N
             sleep=lambda _: None,
         )
 
+    assert process.terminated is True
+
+
+def test_run_job_rejects_domain_invalid_result_and_terminates(tmp_path: Path) -> None:
+    server = tmp_path / "llama-server.exe"
+    model = tmp_path / "model.gguf"
+    server.write_bytes(b"")
+    model.write_bytes(b"")
+    process = Process()
+    responses = iter(
+        [Response({"status": "ok"}), Response({"choices": [{"message": {"content": '{"answer":"","source_ids":[]}'}}]})]
+    )
+
+    with pytest.raises(ValueError, match="invalid task result"):
+        run_job(
+            InferenceRequest(task="answer_from_email_evidence", content="evidence"),
+            LlamaWorkerConfig(server=server, model=model),
+            popen=lambda *args, **kwargs: process,
+            urlopen=lambda *args, **kwargs: next(responses),
+            choose_port=lambda: 19001,
+            sleep=lambda _: None,
+        )
+    assert process.terminated is True
+
+
+def test_pid_file_failure_still_terminates_server(tmp_path: Path) -> None:
+    server = tmp_path / "llama-server.exe"
+    model = tmp_path / "model.gguf"
+    server.write_bytes(b"")
+    model.write_bytes(b"")
+    process = Process()
+
+    with pytest.raises(OSError):
+        run_job(
+            InferenceRequest(task="answer_from_email_evidence", content="evidence"),
+            LlamaWorkerConfig(server=server, model=model, child_pid_file=tmp_path),
+            popen=lambda *args, **kwargs: process,
+            choose_port=lambda: 19001,
+            sleep=lambda _: None,
+        )
     assert process.terminated is True
 
