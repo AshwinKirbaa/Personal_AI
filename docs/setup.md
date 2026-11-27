@@ -111,6 +111,18 @@ mail-agent --config agent.env delete-local-data
 
 Type `DELETE` when prompted. This does not modify Gmail, revoke OAuth access, delete Windows credentials, or remove the scheduled task.
 
+## Resource acceptance
+
+After selecting the local model worker, measure it with a representative JSON request while no sensitive email text is present:
+
+```powershell
+.\scripts\measure_resources.ps1 -Executable C:\private\model-worker.exe -Arguments "--model C:\private\small-model.gguf"
+```
+
+The script suppresses worker output and reports only idle/peak working-set memory, approximate cold-inference time, total completion time, and exit code. Record the selected runtime, model, quantization, and measurements here after the live setup. Acceptance requires the worker process to exit after each job and peak memory to remain comfortable on the 16 GB laptop.
+
+Current live measurement: **not yet recorded—requires the owner's selected local model and interactive setup.**
+
 ## Troubleshooting
 
 - **No Discord alert:** confirm the laptop is awake, the private channel IDs are correct, and `mail-agent --config agent.env health` succeeds.
