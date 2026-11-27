@@ -26,6 +26,7 @@ test = ["pytest>=8.3,<10", "pytest-asyncio>=0.25,<2"]
 
 [project.scripts]
 mail-agent = "mail_agent.cli:main"
+mail-agent-llama-worker = "mail_agent.llama_worker:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/mail_agent"]
