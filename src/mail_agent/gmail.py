@@ -30,6 +30,7 @@ class GmailTransport(Protocol):
     def get_message(self, message_id: str) -> dict: ...
     def list_history(self, cursor: str, page_token: str | None) -> dict: ...
     def get_attachment(self, message_id: str, attachment_id: str) -> bytes: ...
+    def get_profile(self) -> dict: ...
 
 
 class GmailClient:
@@ -98,6 +99,9 @@ class GmailClient:
 
     def fetch_attachment(self, message_id: str, attachment_id: str) -> bytes:
         return self._transport.get_attachment(message_id, attachment_id)
+
+    def current_cursor(self) -> str:
+        return str(self._transport.get_profile()["historyId"])
 
 
 def gmail_url(message_id: str, thread_id: str) -> str:
@@ -201,3 +205,6 @@ class GoogleGmailTransport:
             userId="me", messageId=message_id, id=attachment_id
         ).execute()
         return _decode_data(response.get("data"))
+
+    def get_profile(self) -> dict:
+        return self._users.getProfile(userId="me").execute()

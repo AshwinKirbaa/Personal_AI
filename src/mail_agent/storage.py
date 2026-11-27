@@ -75,6 +75,16 @@ class Storage:
             return None
         return SyncState(cursor=row["cursor"], updated_at=datetime.fromisoformat(row["updated_at"]))
 
+    def advance_cursor(self, cursor: str, updated_at: datetime) -> None:
+        with self._db:
+            self._db.execute(
+                """
+                INSERT INTO sync_state(singleton, cursor, updated_at) VALUES (1, ?, ?)
+                ON CONFLICT(singleton) DO UPDATE SET cursor=excluded.cursor, updated_at=excluded.updated_at
+                """,
+                (cursor, updated_at.isoformat()),
+            )
+
     def save_processed_email(
         self, email: StoredEmail, next_cursor: str, alert_required: bool
     ) -> bool:

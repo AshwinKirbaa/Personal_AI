@@ -111,6 +111,14 @@ class AttachmentExtractor:
         self.max_text_chars = max_text_chars
         self.ocr = ocr or _tesseract_ocr
 
+    def can_analyze(self, meta: AttachmentMeta) -> bool:
+        suffix = Path(meta.filename).suffix.lower()
+        return (
+            suffix in _ALLOWED
+            and meta.mime_type in _ALLOWED[suffix]
+            and meta.size_bytes <= self.max_bytes
+        )
+
     def extract(self, meta: AttachmentMeta, stream: BinaryIO) -> ExtractedAttachment:
         suffix = Path(meta.filename).suffix.lower()
         if suffix not in _ALLOWED or meta.mime_type not in _ALLOWED[suffix]:

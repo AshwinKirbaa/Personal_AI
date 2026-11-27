@@ -120,3 +120,11 @@ def test_get_email_returns_exact_message_or_none(tmp_path: Path) -> None:
     assert store.get_email("msg-1") == email()
     assert store.get_email("missing") is None
 
+
+def test_advance_cursor_without_email_is_durable(tmp_path: Path) -> None:
+    store = open_storage(tmp_path / "mail.sqlite3")
+
+    store.advance_cursor("empty-inbox-cursor", NOW)
+
+    assert store.get_sync_state().cursor == "empty-inbox-cursor"
+

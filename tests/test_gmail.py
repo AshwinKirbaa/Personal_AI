@@ -66,6 +66,9 @@ class FakeTransport:
     def get_attachment(self, message_id: str, attachment_id: str) -> bytes:
         return b"pdf bytes"
 
+    def get_profile(self) -> dict:
+        return {"historyId": "profile-cursor"}
+
 
 def test_readonly_scope_and_original_message_url_are_exact() -> None:
     assert GMAIL_READONLY_SCOPE == "https://www.googleapis.com/auth/gmail.readonly"
@@ -133,6 +136,7 @@ def test_fetch_message_and_attachment_use_readonly_transport() -> None:
     assert message.text_body == "Apply now"
     assert message.sender == "jobs@example.com"
     assert attachment == b"pdf bytes"
+    assert client.current_cursor() == "profile-cursor"
 
 
 def test_changes_after_paginates_deduplicates_and_uses_latest_cursor() -> None:

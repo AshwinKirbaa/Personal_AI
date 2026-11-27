@@ -109,6 +109,14 @@ def test_oversized_attachment_is_skipped_before_reading() -> None:
     assert stream.tell() == 0
 
 
+def test_policy_can_be_checked_before_attachment_download() -> None:
+    extractor = AttachmentExtractor(max_bytes=20)
+
+    assert extractor.can_analyze(meta("notes.txt", "text/plain", size=20)) is True
+    assert extractor.can_analyze(meta("run.exe", "application/octet-stream", size=4)) is False
+    assert extractor.can_analyze(meta("large.txt", "text/plain", size=21)) is False
+
+
 def test_text_attachment_is_decoded_and_bounded() -> None:
     extractor = AttachmentExtractor(max_bytes=100, max_text_chars=5)
 
