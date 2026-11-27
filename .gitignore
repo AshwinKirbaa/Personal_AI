@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.py[cod]
+*.sqlite3
+.env
+credentials.json
+token.json
+dist/
+build/
+.superpowers/
+

@@ -1,0 +1,48 @@
+from pathlib import Path
+from typing import Any
+
+from pydantic import Field, PositiveInt, computed_field, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="MAIL_AGENT_",
+        populate_by_name=True,
+        extra="ignore",
+    )
+
+    gmail_client_secret_path: Path = Field(
+        validation_alias="MAIL_AGENT_GMAIL_CLIENT_SECRET_PATH"
+    )
+    discord_guild_id: PositiveInt = Field(
+        validation_alias="MAIL_AGENT_DISCORD_GUILD_ID"
+    )
+    discord_channel_id: PositiveInt = Field(
+        validation_alias="MAIL_AGENT_DISCORD_CHANNEL_ID"
+    )
+    discord_user_id: PositiveInt = Field(
+        validation_alias="MAIL_AGENT_DISCORD_USER_ID"
+    )
+    discord_token_key: str = Field(validation_alias="MAIL_AGENT_DISCORD_TOKEN_KEY")
+    data_dir: Path = Field(validation_alias="MAIL_AGENT_DATA_DIR")
+    poll_interval_seconds: PositiveInt = 120
+    attachment_limit_bytes: PositiveInt = 20 * 1024 * 1024
+    initial_backfill_days: PositiveInt = 30
+
+    @field_validator("gmail_client_secret_path", "discord_token_key", mode="before")
+    @classmethod
+    def reject_blank(cls, value: Any) -> Any:
+        if not str(value).strip():
+            raise ValueError("value must not be blank")
+        return value
+
+    @computed_field
+    @property
+    def database_path(self) -> Path:
+        return self.data_dir / "mail-agent.sqlite3"
+
+    @classmethod
+    def load(cls) -> "Settings":
+        return cls()
+
