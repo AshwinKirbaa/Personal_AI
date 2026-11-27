@@ -26,11 +26,14 @@ class Settings(BaseSettings):
     )
     discord_token_key: str = Field(validation_alias="MAIL_AGENT_DISCORD_TOKEN_KEY")
     data_dir: Path = Field(validation_alias="MAIL_AGENT_DATA_DIR")
+    model_command: str = Field(validation_alias="MAIL_AGENT_MODEL_COMMAND")
     poll_interval_seconds: PositiveInt = 120
     attachment_limit_bytes: PositiveInt = 20 * 1024 * 1024
     initial_backfill_days: PositiveInt = 30
 
-    @field_validator("gmail_client_secret_path", "discord_token_key", mode="before")
+    @field_validator(
+        "gmail_client_secret_path", "discord_token_key", "model_command", mode="before"
+    )
     @classmethod
     def reject_blank(cls, value: Any) -> Any:
         if not str(value).strip():
@@ -43,6 +46,6 @@ class Settings(BaseSettings):
         return self.data_dir / "mail-agent.sqlite3"
 
     @classmethod
-    def load(cls) -> "Settings":
-        return cls()
+    def load(cls, env_file: Path | None = None) -> "Settings":
+        return cls(_env_file=env_file)
 

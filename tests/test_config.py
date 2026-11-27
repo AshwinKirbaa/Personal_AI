@@ -13,6 +13,7 @@ def valid_environment(tmp_path: Path) -> dict[str, str]:
         "MAIL_AGENT_DISCORD_USER_ID": "789",
         "MAIL_AGENT_DISCORD_TOKEN_KEY": "discord-token",
         "MAIL_AGENT_DATA_DIR": str(tmp_path / "data"),
+        "MAIL_AGENT_MODEL_COMMAND": "llama-cli --model model.gguf",
     }
 
 
