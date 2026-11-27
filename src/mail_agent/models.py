@@ -101,8 +101,15 @@ class StoredEmail(FrozenModel):
     summary: str = Field(min_length=1)
     relevant_content: str = Field(min_length=1)
     gmail_url: str = Field(min_length=1)
+    deadline: datetime | None = None
+    required_action: str | None = None
+    safety_warnings: tuple[str, ...] = ()
+    attachment_findings: tuple[str, ...] = ()
 
     _timezone = field_validator("received_at")(_require_timezone)
+    _deadline_timezone = field_validator("deadline")(
+        lambda value: None if value is None else _require_timezone(value)
+    )
 
 
 class SyncState(FrozenModel):
