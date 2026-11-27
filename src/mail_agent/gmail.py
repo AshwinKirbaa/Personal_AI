@@ -1,0 +1,203 @@
+import base64
+import json
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import getaddresses, parseaddr
+from pathlib import Path
+from typing import Any, Protocol
+
+from mail_agent.models import AttachmentMeta, EmailEnvelope
+from mail_agent.secrets import SecretStore
+
+
+GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
+_CREDENTIAL_KEY = "gmail-oauth-credentials"
+
+
+class HistoryExpired(RuntimeError):
+    pass
+
+
+@dataclass(frozen=True)
+class SyncBatch:
+    message_ids: tuple[str, ...]
+    next_cursor: str
+
+
+class GmailTransport(Protocol):
+    def list_messages(self, query: str, page_token: str | None) -> dict: ...
+    def get_message(self, message_id: str) -> dict: ...
+    def list_history(self, cursor: str, page_token: str | None) -> dict: ...
+    def get_attachment(self, message_id: str, attachment_id: str) -> bytes: ...
+
+
+class GmailClient:
+    def __init__(self, transport: GmailTransport) -> None:
+        self._transport = transport
+
+    @classmethod
+    def authorize(
+        cls,
+        client_secret_path: Path,
+        secret_store: SecretStore,
+        *,
+        flow_factory: Callable[[str, list[str]], Any] | None = None,
+        transport_factory: Callable[[Any], GmailTransport] | None = None,
+    ) -> "GmailClient":
+        credentials = None
+        stored = secret_store.get(_CREDENTIAL_KEY)
+        if stored:
+            from google.oauth2.credentials import Credentials
+
+            credentials = Credentials.from_authorized_user_info(
+                json.loads(stored), [GMAIL_READONLY_SCOPE]
+            )
+        if credentials is None or not credentials.valid:
+            if flow_factory is None:
+                from google_auth_oauthlib.flow import InstalledAppFlow
+
+                flow_factory = InstalledAppFlow.from_client_secrets_file
+            flow = flow_factory(str(client_secret_path), [GMAIL_READONLY_SCOPE])
+            credentials = flow.run_local_server(port=0)
+            secret_store.set(_CREDENTIAL_KEY, credentials.to_json())
+        if transport_factory is None:
+            transport_factory = _build_google_transport
+        return cls(transport_factory(credentials))
+
+    async def initial_backfill(self, since: datetime) -> AsyncIterator[EmailEnvelope]:
+        query = f"after:{since.astimezone(UTC):%Y/%m/%d}"
+        page_token: str | None = None
+        while True:
+            page = self._transport.list_messages(query, page_token)
+            for item in page.get("messages", []):
+                yield self.fetch_message(item["id"])
+            page_token = page.get("nextPageToken")
+            if not page_token:
+                break
+
+    def changes_after(self, cursor: str) -> SyncBatch:
+        page_token: str | None = None
+        seen: dict[str, None] = {}
+        next_cursor = cursor
+        while True:
+            page = self._transport.list_history(cursor, page_token)
+            next_cursor = page.get("historyId", next_cursor)
+            for history in page.get("history", []):
+                for added in history.get("messagesAdded", []):
+                    message_id = added.get("message", {}).get("id")
+                    if message_id:
+                        seen.setdefault(message_id, None)
+            page_token = page.get("nextPageToken")
+            if not page_token:
+                break
+        return SyncBatch(message_ids=tuple(seen), next_cursor=next_cursor)
+
+    def fetch_message(self, message_id: str) -> EmailEnvelope:
+        return _envelope_from_resource(self._transport.get_message(message_id))
+
+    def fetch_attachment(self, message_id: str, attachment_id: str) -> bytes:
+        return self._transport.get_attachment(message_id, attachment_id)
+
+
+def gmail_url(message_id: str, thread_id: str) -> str:
+    del message_id
+    return f"https://mail.google.com/mail/u/0/#all/{thread_id}"
+
+
+def _decode_data(value: str | None) -> bytes:
+    if not value:
+        return b""
+    return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+
+
+def _walk_parts(part: dict) -> list[dict]:
+    parts = [part]
+    for child in part.get("parts", []):
+        parts.extend(_walk_parts(child))
+    return parts
+
+
+def _envelope_from_resource(resource: dict) -> EmailEnvelope:
+    payload = resource.get("payload", {})
+    headers = {
+        item.get("name", "").lower(): item.get("value", "")
+        for item in payload.get("headers", [])
+    }
+    text_parts: list[str] = []
+    html_parts: list[str] = []
+    attachments: list[AttachmentMeta] = []
+    for part in _walk_parts(payload):
+        body = part.get("body", {})
+        filename = part.get("filename") or ""
+        attachment_id = body.get("attachmentId")
+        if filename and attachment_id:
+            attachments.append(
+                AttachmentMeta(
+                    attachment_id=attachment_id,
+                    filename=filename,
+                    mime_type=part.get("mimeType", "application/octet-stream"),
+                    size_bytes=int(body.get("size", 0)),
+                )
+            )
+            continue
+        decoded = _decode_data(body.get("data")).decode("utf-8", errors="replace")
+        if part.get("mimeType") == "text/plain" and decoded:
+            text_parts.append(decoded)
+        elif part.get("mimeType") == "text/html" and decoded:
+            html_parts.append(decoded)
+    received_at = datetime.fromtimestamp(int(resource["internalDate"]) / 1000, tz=UTC)
+    return EmailEnvelope(
+        message_id=resource["id"],
+        thread_id=resource["threadId"],
+        history_id=resource["historyId"],
+        sender=parseaddr(headers.get("from", ""))[1] or headers.get("from", ""),
+        recipients=tuple(address for _, address in getaddresses([headers.get("to", "")])),
+        subject=headers.get("subject", ""),
+        received_at=received_at,
+        text_body="\n".join(text_parts),
+        html_body="\n".join(html_parts) or None,
+        attachments=tuple(attachments),
+    )
+
+
+def _build_google_transport(credentials: Any) -> "GoogleGmailTransport":
+    from googleapiclient.discovery import build
+
+    return GoogleGmailTransport(build("gmail", "v1", credentials=credentials, cache_discovery=False))
+
+
+class GoogleGmailTransport:
+    def __init__(self, service: Any) -> None:
+        self._users = service.users()
+
+    def list_messages(self, query: str, page_token: str | None) -> dict:
+        return self._users.messages().list(
+            userId="me", q=query, pageToken=page_token, fields="messages/id,nextPageToken"
+        ).execute()
+
+    def get_message(self, message_id: str) -> dict:
+        return self._users.messages().get(
+            userId="me", id=message_id, format="full"
+        ).execute()
+
+    def list_history(self, cursor: str, page_token: str | None) -> dict:
+        try:
+            return self._users.history().list(
+                userId="me",
+                startHistoryId=cursor,
+                historyTypes=["messageAdded"],
+                pageToken=page_token,
+                fields="history/messagesAdded/message/id,historyId,nextPageToken",
+            ).execute()
+        except Exception as exc:
+            status = getattr(getattr(exc, "resp", None), "status", None)
+            if status == 404:
+                raise HistoryExpired("Gmail history cursor expired") from exc
+            raise
+
+    def get_attachment(self, message_id: str, attachment_id: str) -> bytes:
+        response = self._users.messages().attachments().get(
+            userId="me", messageId=message_id, id=attachment_id
+        ).execute()
+        return _decode_data(response.get("data"))

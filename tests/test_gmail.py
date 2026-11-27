@@ -1,0 +1,170 @@
+import base64
+from datetime import UTC, datetime
+
+import pytest
+
+from mail_agent.gmail import (
+    GMAIL_READONLY_SCOPE,
+    GmailClient,
+    HistoryExpired,
+    gmail_url,
+)
+from mail_agent.secrets import MemorySecretStore
+
+
+def encoded(value: str) -> str:
+    return base64.urlsafe_b64encode(value.encode()).decode().rstrip("=")
+
+
+def resource(message_id: str, history_id: str = "10") -> dict:
+    return {
+        "id": message_id,
+        "threadId": f"thread-{message_id}",
+        "historyId": history_id,
+        "internalDate": "1795773600000",
+        "payload": {
+            "mimeType": "multipart/mixed",
+            "headers": [
+                {"name": "From", "value": "Jobs <jobs@example.com>"},
+                {"name": "To", "value": "me@example.com"},
+                {"name": "Subject", "value": "Internship"},
+            ],
+            "parts": [
+                {"mimeType": "text/plain", "body": {"data": encoded("Apply now")}},
+                {
+                    "filename": "offer.pdf",
+                    "mimeType": "application/pdf",
+                    "body": {"attachmentId": "att-1", "size": 100},
+                },
+            ],
+        },
+    }
+
+
+class FakeTransport:
+    def __init__(self) -> None:
+        self.list_pages: list[dict] = []
+        self.history_pages: list[dict | Exception] = []
+        self.messages = {"m1": resource("m1"), "m2": resource("m2", "11")}
+        self.queries: list[tuple[str, str | None]] = []
+        self.history_calls: list[tuple[str, str | None]] = []
+
+    def list_messages(self, query: str, page_token: str | None) -> dict:
+        self.queries.append((query, page_token))
+        return self.list_pages.pop(0)
+
+    def get_message(self, message_id: str) -> dict:
+        return self.messages[message_id]
+
+    def list_history(self, cursor: str, page_token: str | None) -> dict:
+        self.history_calls.append((cursor, page_token))
+        page = self.history_pages.pop(0)
+        if isinstance(page, Exception):
+            raise page
+        return page
+
+    def get_attachment(self, message_id: str, attachment_id: str) -> bytes:
+        return b"pdf bytes"
+
+
+def test_readonly_scope_and_original_message_url_are_exact() -> None:
+    assert GMAIL_READONLY_SCOPE == "https://www.googleapis.com/auth/gmail.readonly"
+    assert gmail_url("m1", "thread-m1") == "https://mail.google.com/mail/u/0/#all/thread-m1"
+
+
+def test_authorize_uses_desktop_flow_with_only_readonly_scope(tmp_path) -> None:
+    calls: list[object] = []
+
+    class Credentials:
+        def to_json(self) -> str:
+            return '{"refresh_token":"secret"}'
+
+    class Flow:
+        def run_local_server(self, port: int) -> Credentials:
+            calls.append(("run", port))
+            return Credentials()
+
+    def flow_factory(path: str, scopes: list[str]) -> Flow:
+        calls.append(("flow", path, scopes))
+        return Flow()
+
+    transport = FakeTransport()
+    store = MemorySecretStore()
+    secret_path = tmp_path / "client.json"
+
+    client = GmailClient.authorize(
+        secret_path,
+        store,
+        flow_factory=flow_factory,
+        transport_factory=lambda credentials: transport,
+    )
+
+    assert isinstance(client, GmailClient)
+    assert calls == [
+        ("flow", str(secret_path), [GMAIL_READONLY_SCOPE]),
+        ("run", 0),
+    ]
+    assert "refresh_token" in store.get("gmail-oauth-credentials")
+
+
+@pytest.mark.asyncio
+async def test_initial_backfill_uses_utc_day_query_and_paginates() -> None:
+    transport = FakeTransport()
+    transport.list_pages = [
+        {"messages": [{"id": "m1"}], "nextPageToken": "next"},
+        {"messages": [{"id": "m2"}]},
+    ]
+    client = GmailClient(transport)
+    since = datetime(2026, 10, 28, tzinfo=UTC)
+
+    messages = [message async for message in client.initial_backfill(since)]
+
+    assert [message.message_id for message in messages] == ["m1", "m2"]
+    assert transport.queries == [("after:2026/10/28", None), ("after:2026/10/28", "next")]
+    assert messages[0].attachments[0].attachment_id == "att-1"
+
+
+def test_fetch_message_and_attachment_use_readonly_transport() -> None:
+    client = GmailClient(FakeTransport())
+
+    message = client.fetch_message("m1")
+    attachment = client.fetch_attachment("m1", "att-1")
+
+    assert message.text_body == "Apply now"
+    assert message.sender == "jobs@example.com"
+    assert attachment == b"pdf bytes"
+
+
+def test_changes_after_paginates_deduplicates_and_uses_latest_cursor() -> None:
+    transport = FakeTransport()
+    transport.history_pages = [
+        {
+            "history": [{"messagesAdded": [{"message": {"id": "m1"}}, {"message": {"id": "m1"}}]}],
+            "nextPageToken": "next",
+            "historyId": "11",
+        },
+        {
+            "history": [{"messagesAdded": [{"message": {"id": "m2"}}]}],
+            "historyId": "12",
+        },
+    ]
+    client = GmailClient(transport)
+
+    batch = client.changes_after("9")
+
+    assert batch.message_ids == ("m1", "m2")
+    assert batch.next_cursor == "12"
+    assert transport.history_calls == [("9", None), ("9", "next")]
+
+
+def test_expired_history_is_explicit_and_network_errors_propagate() -> None:
+    transport = FakeTransport()
+    transport.history_pages = [HistoryExpired("cursor expired")]
+
+    with pytest.raises(HistoryExpired):
+        GmailClient(transport).changes_after("old")
+
+    transport.history_pages = [ConnectionError("offline")]
+    with pytest.raises(ConnectionError, match="offline"):
+        GmailClient(transport).changes_after("10")
+
