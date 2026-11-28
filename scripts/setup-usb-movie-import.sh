@@ -251,6 +251,18 @@ install -d -m 0755 "$DESTINATION"
 copied=0
 skipped=0
 
+find_existing_movie() {
+  local wanted="${1,,}" candidate base
+  while IFS= read -r -d '' candidate; do
+    base=${candidate##*/}
+    if [[ "${base,,}" == "$wanted" ]]; then
+      printf '%s' "$candidate"
+      return 0
+    fi
+  done < <(find "$DESTINATION" -type f -print0)
+  return 1
+}
+
 while IFS= read -r -d '' source_file; do
   filename=$(basename "$source_file")
   case "${filename,,}" in
@@ -258,21 +270,23 @@ while IFS= read -r -d '' source_file; do
     *) continue ;;
   esac
 
-  # A case-insensitive filename match anywhere in the movie library means the movie already exists.
-  existing=$(find "$DESTINATION" -type f -iname "$filename" -print -quit 2>/dev/null || true)
+  partial="$DESTINATION/.usb-import-${filename}.partial"
+  target="$DESTINATION/$filename"
+  # Compare literal basenames. `find -iname` is deliberately not used: movie names often contain glob characters
+  # such as [2026], which must be treated as ordinary filename text.
+  existing=$(find_existing_movie "$filename" || true)
   if [[ -n "$existing" ]]; then
+    [[ -f "$partial" ]] && rm -f -- "$partial"
     echo "SKIPPED: $filename already exists at $existing"
     skipped=$((skipped + 1))
     continue
   fi
 
-  partial="$DESTINATION/.usb-import-${filename}.partial"
-  target="$DESTINATION/$filename"
   echo "COPYING: $filename"
   rsync --times --partial --append-verify --human-readable --info=progress2 -- "$source_file" "$partial"
 
   # Recheck immediately before publishing the completed file. mv -n never overwrites.
-  existing=$(find "$DESTINATION" -type f -iname "$filename" ! -path "$partial" -print -quit 2>/dev/null || true)
+  existing=$(find_existing_movie "$filename" || true)
   if [[ -n "$existing" ]]; then
     rm -f -- "$partial"
     echo "SKIPPED: $filename appeared during transfer at $existing"
