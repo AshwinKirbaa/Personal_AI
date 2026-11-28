@@ -1,0 +1,32 @@
+{
+  "id": "aa4b",
+  "type": "maker",
+  "title": "Dog brand landing page",
+  "brief": "Make a landing page for Woof Co.",
+  "folder": "2026-11-13 Dog brand landing page",
+  "dir": "D:\\Projects\\Mypersonalai\\.test-temp\\roamies-agentmgr-mvlbtD\\Roamies\\Agents\\2026-11-13 Dog brand landing page",
+  "runs": 1,
+  "deliverTo": null,
+  "delivered": [],
+  "returns": "files",
+  "state": "working",
+  "told": true,
+  "started": 1794558900000,
+  "workMs": 60000,
+  "turns": 0,
+  "tokens": {
+    "in": 0,
+    "out": 0
+  },
+  "ask": null,
+  "model": {
+    "provider": "anthropic",
+    "model": "m1",
+    "route": "api"
+  },
+  "step": "Writing the page",
+  "tool": "pen"
+}  },
+  "step": "Writing the page",
+  "tool": "pen"
+}

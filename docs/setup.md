@@ -7,9 +7,9 @@ This agent runs on your Windows laptop, reads Gmail with a read-only OAuth scope
 The target laptop is Windows on ARM with 16 GB RAM. Python 3.12 under Windows ARM64 or Windows x64 emulation is supported. Install `uv`, then run from this repository:
 
 ```powershell
-uv python install 3.12
-uv sync --extra test
-```
+  uv python install 3.12
+  uv sync --extra test
+  ```
 
 Keep the generated `.venv` inside this project. Do not copy OAuth files, bot credentials, local databases, or model files into Git.
 
@@ -37,13 +37,15 @@ The agent rejects commands unless all three IDs match. Do not put the bot in a p
 
 Install Tesseract OCR and make `tesseract.exe` available on `PATH`. OCR is used only for text visible in PNG/JPEG attachments; the agent does not claim general visual understanding.
 
-Choose a small quantized instruction model that fits the 16 GB laptop, normally in the 2B–4B range. Benchmark an ARM64-compatible llama.cpp-style runtime on this laptop. The configured model command must be a local worker that:
+This project includes a short-lived `mail_agent.llama_worker` adapter for the installed native ARM64 llama.cpp runtime and Qwen3 1.7B Q4_K_M model. It starts `llama-server` on localhost for one request, disables Qwen reasoning, requires schema-constrained JSON, and terminates the server afterward.
 
-- reads one JSON request from standard input containing `task` and `content`;
-- returns one JSON object containing `model` and `data`;
-- exits after the response so model memory is released.
+Use this command in `agent.env` (adjust the project path if it moves):
 
-Do not point the setting at a persistent model server. The final resource check records the selected runtime/model and verifies that it exits after each job.
+```dotenv
+MAIL_AGENT_MODEL_COMMAND=D:\Projects\Mypersonalai\.venv\Scripts\python.exe -m mail_agent.llama_worker --server D:\Projects\Mypersonalai\runtime\llama.cpp\llama-server.exe --model D:\Projects\Mypersonalai\runtime\models\reasoning-model\Qwen3-1.7B-Q4_K_M.gguf --threads 8 --context-size 2048 --max-tokens 256
+```
+
+Do not replace this with a persistent model server. Keeping the one-request worker preserves the wake–work–sleep memory behavior.
 
 ## 5. Create `agent.env`
 
@@ -56,7 +58,7 @@ MAIL_AGENT_DISCORD_CHANNEL_ID=123456789012345678
 MAIL_AGENT_DISCORD_USER_ID=123456789012345678
 MAIL_AGENT_DISCORD_TOKEN_KEY=discord-token
 MAIL_AGENT_DATA_DIR=C:\Users\you\AppData\Local\PersonalEmailAgent
-MAIL_AGENT_MODEL_COMMAND=C:\private\model-worker.exe --model C:\private\small-model.gguf
+MAIL_AGENT_MODEL_COMMAND=D:\Projects\Mypersonalai\.venv\Scripts\python.exe -m mail_agent.llama_worker --server D:\Projects\Mypersonalai\runtime\llama.cpp\llama-server.exe --model D:\Projects\Mypersonalai\runtime\models\reasoning-model\Qwen3-1.7B-Q4_K_M.gguf --threads 8 --context-size 2048 --max-tokens 256
 ```
 
 `MAIL_AGENT_DISCORD_TOKEN_KEY` is a Credential Manager key name, not the bot token itself. Quote executable/model paths inside the value when they contain spaces.
@@ -113,15 +115,23 @@ Type `DELETE` when prompted. This does not modify Gmail, revoke OAuth access, de
 
 ## Resource acceptance
 
-After selecting the local model worker, measure it with a representative JSON request while no sensitive email text is present:
+Measure the local worker with a synthetic JSON request while no sensitive email text is present. Use `-InputPath` for the request and include the short-lived `llama-server` child in memory accounting:
 
 ```powershell
-.\scripts\measure_resources.ps1 -Executable C:\private\model-worker.exe -Arguments "--model C:\private\small-model.gguf"
+.\scripts\measure_resources.ps1 -Executable .\.venv\Scripts\python.exe -Arguments "-m mail_agent.llama_worker --server .\runtime\llama.cpp\llama-server.exe --model .\runtime\models\reasoning-model\Qwen3-1.7B-Q4_K_M.gguf --threads 8 --context-size 2048 --max-tokens 256 --child-pid-file `"{CHILD_PID_FILE}`"" -InputPath .\synthetic-request.json
 ```
 
 The script suppresses worker output and reports only idle/peak working-set memory, approximate cold-inference time, total completion time, and exit code. Record the selected runtime, model, quantization, and measurements here after the live setup. Acceptance requires the worker process to exit after each job and peak memory to remain comfortable on the 16 GB laptop.
 
-Current live measurement: **not yet recorded—requires the owner's selected local model and interactive setup.**
+Measured on 27 November 2026 with native ARM64 llama.cpp build `b12810-ca123ba76`, Qwen3 1.7B Q4_K_M, 8 threads, 2048-token context, and a synthetic Gmail classification request:
+
+- Idle worker working set: **28.04 MB**
+- Peak worker + llama-server working set: **2448.12 MB**
+- Time to peak/cold inference: **4.232 seconds**
+- Full load, classification, and unload: **7.073 seconds**
+- Exit code: **0**
+- Child llama-server process measured explicitly: **yes**
+- Interactive model benchmark observed by the owner: approximately **143.2 prompt tokens/second** and **32.6 generation tokens/second**
 
 ## Troubleshooting
 

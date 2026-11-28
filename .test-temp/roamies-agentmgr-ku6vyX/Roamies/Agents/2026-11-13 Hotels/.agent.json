@@ -1,0 +1,31 @@
+{
+  "id": "avo1",
+  "type": "researcher",
+  "title": "Hotels",
+  "brief": "Find hotels.",
+  "folder": "2026-11-13 Hotels",
+  "dir": "D:\\Projects\\Mypersonalai\\.test-temp\\roamies-agentmgr-ku6vyX\\Roamies\\Agents\\2026-11-13 Hotels",
+  "runs": 1,
+  "deliverTo": null,
+  "delivered": [],
+  "returns": "answer",
+  "state": "failed",
+  "told": false,
+  "started": 1794559560000,
+  "workMs": 61000,
+  "turns": 0,
+  "tokens": {
+    "in": 0,
+    "out": 0
+  },
+  "ask": null,
+  "model": {
+    "provider": "anthropic",
+    "model": "m1",
+    "route": "api"
+  },
+  "ended": 1794559621000,
+  "tool": null,
+  "reason": "Froze (no heartbeat for a minute)",
+  "result": null
+}

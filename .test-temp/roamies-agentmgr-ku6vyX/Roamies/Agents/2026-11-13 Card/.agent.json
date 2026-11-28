@@ -1,0 +1,27 @@
+{
+  "id": "akfw",
+  "type": "maker",
+  "title": "Card",
+  "brief": "A card.",
+  "folder": "2026-11-13 Card",
+  "dir": "D:\\Projects\\Mypersonalai\\.test-temp\\roamies-agentmgr-ku6vyX\\Roamies\\Agents\\2026-11-13 Card",
+  "runs": 1,
+  "deliverTo": "D:\\Projects\\Mypersonalai\\.test-temp\\roamies-agentmgr-ku6vyX\\Desktop",
+  "delivered": [],
+  "returns": "files",
+  "state": "working",
+  "told": true,
+  "started": 1794559802000,
+  "workMs": 0,
+  "turns": 0,
+  "tokens": {
+    "in": 0,
+    "out": 0
+  },
+  "ask": null,
+  "model": {
+    "provider": "anthropic",
+    "model": "m1",
+    "route": "api"
+  }
+}

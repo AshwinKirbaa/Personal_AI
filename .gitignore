@@ -10,3 +10,12 @@ dist/
 build/
 .superpowers/
 
+
+# Personal Email Agent private configuration
+agent.env
+data/
+credentials/
+
+# Local reasoning model files
+runtime/models/reasoning-model/
+runtime/

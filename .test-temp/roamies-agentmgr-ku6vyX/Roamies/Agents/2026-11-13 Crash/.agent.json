@@ -1,0 +1,31 @@
+{
+  "id": "a63m",
+  "type": "maker",
+  "title": "Crash",
+  "brief": "x",
+  "folder": "2026-11-13 Crash",
+  "dir": "D:\\Projects\\Mypersonalai\\.test-temp\\roamies-agentmgr-ku6vyX\\Roamies\\Agents\\2026-11-13 Crash",
+  "runs": 1,
+  "deliverTo": null,
+  "delivered": [],
+  "returns": "files",
+  "state": "failed",
+  "told": false,
+  "started": 1794559802000,
+  "workMs": 0,
+  "turns": 0,
+  "tokens": {
+    "in": 0,
+    "out": 0
+  },
+  "ask": null,
+  "model": {
+    "provider": "anthropic",
+    "model": "m1",
+    "route": "api"
+  },
+  "ended": 1794559802000,
+  "tool": null,
+  "result": null,
+  "reason": "It crashed (1)"
+}
