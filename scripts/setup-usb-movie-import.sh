@@ -208,8 +208,10 @@ stage "Verify this server and USB"
 say "Source: /mnt/usb-media (USB UUID 1205-7880)"
 say "Destination: /opt/homeserver/media/movies"
 [[ "$(uname -s)" == "Linux" ]] || { warn "Run this on the Ubuntu server, not on Windows."; exit 1; }
-source_device=$(findmnt -rn -o SOURCE --target /mnt/usb-media 2>/dev/null || true)
-actual_uuid=$([[ -n "$source_device" ]] && lsblk -no UUID "$source_device" 2>/dev/null | tr -d '[:space:]' || true)
+ls /mnt/usb-media >/dev/null 2>&1 || true # wake the systemd automount before inspecting its backing device
+source_device=$(lsblk -rpno NAME,UUID | awk '$2 == "1205-7880" { print $1; exit }')
+mounted_target=$([[ -n "$source_device" ]] && findmnt -rn -S "$source_device" -o TARGET 2>/dev/null | grep -Fx '/mnt/usb-media' || true)
+actual_uuid=$([[ -n "$mounted_target" ]] && printf '%s' '1205-7880' || true)
 if [[ "$actual_uuid" != "1205-7880" ]]; then
   warn "The expected USB is not mounted at /mnt/usb-media (found UUID: ${actual_uuid:-none})."
   exit 1
@@ -236,8 +238,10 @@ readonly EXPECTED_UUID=1205-7880
 exec 9>/run/lock/usb-movie-import.lock
 flock -n 9 || exit 0
 
-device=$(findmnt -rn -o SOURCE --target "$SOURCE" 2>/dev/null || true)
-actual_uuid=$([[ -n "$device" ]] && lsblk -no UUID "$device" 2>/dev/null | tr -d '[:space:]' || true)
+ls "$SOURCE" >/dev/null 2>&1 || true # wake the systemd automount
+device=$(lsblk -rpno NAME,UUID | awk -v uuid="$EXPECTED_UUID" '$2 == uuid { print $1; exit }')
+mounted_target=$([[ -n "$device" ]] && findmnt -rn -S "$device" -o TARGET 2>/dev/null | grep -Fx "$SOURCE" || true)
+actual_uuid=$([[ -n "$mounted_target" ]] && printf '%s' "$EXPECTED_UUID" || true)
 if [[ "$actual_uuid" != "$EXPECTED_UUID" ]]; then
   echo "SKIPPED: expected USB $EXPECTED_UUID is not mounted at $SOURCE"
   exit 0
