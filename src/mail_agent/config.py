@@ -45,6 +45,16 @@ class Settings(BaseSettings):
     def database_path(self) -> Path:
         return self.data_dir / "mail-agent.sqlite3"
 
+    @computed_field
+    @property
+    def log_path(self) -> Path:
+        return self.data_dir / "logs" / "mail-agent.log"
+
+    @computed_field
+    @property
+    def pid_path(self) -> Path:
+        return self.data_dir / "mail_agent.pid"
+
     @classmethod
     def load(cls, env_file: Path | None = None) -> "Settings":
         return cls(_env_file=env_file)

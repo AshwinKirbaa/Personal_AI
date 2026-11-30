@@ -1,7 +1,11 @@
 import argparse
 import asyncio
 import getpass
+import logging
+from logging.handlers import RotatingFileHandler
+import os
 import shlex
+import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -15,6 +19,86 @@ from mail_agent.inference import InferenceRunner
 from mail_agent.secrets import KeyringSecretStore, SecretStore
 from mail_agent.storage import Storage
 from mail_agent.supervisor import Supervisor
+
+logger = logging.getLogger("mail_agent")
+
+
+class _RedactingFormatter(logging.Formatter):
+    def format(self, record: logging.LogRecord) -> str:
+        msg = super().format(record)
+        # Redact any OAuth URLs, tokens, keys
+        msg = re.sub(r"https://accounts\.google\.com[^\s]+", "[REDACTED_OAUTH_URL]", msg)
+        msg = re.sub(r"(?i)(token|client_secret|password|api[_-]?key)=[\w\-.~]+", r"\1=[REDACTED]", msg)
+        msg = re.sub(r"(?i)bearer\s+[\w\-.~]+", "Bearer [REDACTED]", msg)
+        return msg
+
+
+def configure_logging(log_path: Path) -> None:
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    for h in list(root.handlers):
+        root.removeHandler(h)
+
+    file_handler = RotatingFileHandler(
+        log_path,
+        maxBytes=10 * 1024 * 1024,  # 10 MB per file
+        backupCount=5,
+        encoding="utf-8",
+    )
+    formatter = _RedactingFormatter(
+        "[%(asctime)s] [%(levelname)s] [%(name)s]: %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+    )
+    file_handler.setFormatter(formatter)
+    root.addHandler(file_handler)
+
+
+class SingleInstanceLock:
+    def __init__(self, lock_path: Path) -> None:
+        self.lock_path = lock_path
+        self._fd: int | None = None
+
+    def acquire(self) -> bool:
+        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                # Open or create file for read/write
+                self._fd = os.open(str(self.lock_path), os.O_CREAT | os.O_RDWR)
+                msvcrt.locking(self._fd, msvcrt.LK_NBLCK, 1)
+                os.write(self._fd, str(os.getpid()).encode("ascii"))
+                return True
+            else:
+                import fcntl
+                self._fd = os.open(str(self.lock_path), os.O_CREAT | os.O_RDWR)
+                fcntl.flock(self._fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os.write(self._fd, str(os.getpid()).encode("ascii"))
+                return True
+        except (OSError, BlockingIOError, PermissionError):
+            if self._fd is not None:
+                try:
+                    os.close(self._fd)
+                except Exception:
+                    pass
+                self._fd = None
+            return False
+
+    def release(self) -> None:
+        if self._fd is not None:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    os.lseek(self._fd, 0, os.SEEK_SET)
+                    msvcrt.locking(self._fd, msvcrt.LK_UNLCK, 1)
+                os.close(self._fd)
+            except Exception:
+                pass
+            self._fd = None
+            try:
+                self.lock_path.unlink(missing_ok=True)
+            except Exception:
+                pass
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -113,4 +197,28 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("Local email data deleted." if deleted else "No data deleted.")
         return 0 if deleted else 1
     validate_setup(settings, secrets)
-    return run_supervisor(_build_supervisor(settings, secrets))
+    configure_logging(settings.log_path)
+    logger.info("Initializing supervisor (data_dir: %s)", settings.data_dir)
+    lock = SingleInstanceLock(settings.data_dir / "mail_agent.lock")
+    if not lock.acquire():
+        logger.warning("Another supervisor instance is already running; exiting.")
+        sys.stderr.write("Another supervisor instance is already running.\n")
+        return 0
+
+    settings.pid_path.parent.mkdir(parents=True, exist_ok=True)
+    settings.pid_path.write_text(str(os.getpid()), encoding="ascii")
+    try:
+        logger.info("Starting supervisor (PID: %d)", os.getpid())
+        return run_supervisor(_build_supervisor(settings, secrets))
+    finally:
+        logger.info("Supervisor shut down; releasing locks and PID file")
+        try:
+            settings.pid_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        lock.release()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+

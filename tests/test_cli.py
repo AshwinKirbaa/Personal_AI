@@ -4,6 +4,7 @@ import re
 import pytest
 
 from mail_agent.cli import (
+    SingleInstanceLock,
     build_parser,
     confirm_and_delete,
     health_report,
@@ -117,4 +118,37 @@ def test_setup_guide_commands_match_cli_and_documents_configuration() -> None:
         if line and not line.startswith("#")
     }
     assert all(key in guide for key in keys)
+
+
+def test_single_instance_lock_prevents_duplicate_runs(tmp_path: Path) -> None:
+    lock_file = tmp_path / "agent.lock"
+    lock1 = SingleInstanceLock(lock_file)
+    lock2 = SingleInstanceLock(lock_file)
+
+    assert lock1.acquire() is True
+    assert lock2.acquire() is False
+
+    lock1.release()
+    assert lock2.acquire() is True
+    lock2.release()
+
+
+def test_cli_module_execution_prints_help() -> None:
+    import subprocess
+    import sys
+
+    root = Path(__file__).parents[1]
+    completed = subprocess.run(
+        [sys.executable, "-m", "mail_agent.cli", "--help"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "usage:" in completed.stdout or "mail_agent.cli" in completed.stdout
+    assert "--help" in completed.stdout
+    assert "run" in completed.stdout
+    assert "setup" in completed.stdout
+
+
 

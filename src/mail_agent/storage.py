@@ -66,6 +66,15 @@ class Storage:
                 updated_at TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS processed_messages (
+                message_id TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                first_seen_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                leased_until TEXT
+            );
+
             CREATE TABLE IF NOT EXISTS pending_alerts (
                 message_id TEXT PRIMARY KEY
                     REFERENCES emails(message_id) ON DELETE CASCADE,
@@ -302,9 +311,111 @@ class Storage:
     def delete_all_local_data(self) -> None:
         with self._db:
             self._db.execute("DELETE FROM pending_alerts")
+            self._db.execute("DELETE FROM processed_messages")
             self._db.execute("DELETE FROM email_fts")
             self._db.execute("DELETE FROM emails")
             self._db.execute("DELETE FROM sync_state")
+
+    def claim_message_processing(
+        self,
+        message_id: str,
+        now: datetime,
+        lease_duration: timedelta = timedelta(minutes=5),
+        max_attempts: int = 3,
+    ) -> bool:
+        now_str = now.isoformat()
+        lease_until = (now + lease_duration).isoformat()
+        with self._db:
+            row = self._db.execute(
+                "SELECT status, attempts, leased_until FROM processed_messages WHERE message_id = ?",
+                (message_id,),
+            ).fetchone()
+            if row is None:
+                self._db.execute(
+                    """
+                    INSERT INTO processed_messages (message_id, status, attempts, first_seen_at, updated_at, leased_until)
+                    VALUES (?, 'CLAIMED', 1, ?, ?, ?)
+                    """,
+                    (message_id, now_str, now_str, lease_until),
+                )
+                return True
+            status = row["status"]
+            attempts = row["attempts"]
+            leased_until = row["leased_until"]
+            if status in ("COMPLETED", "DELIVERED"):
+                return False
+            if attempts >= max_attempts:
+                return False
+            if leased_until and leased_until > now_str:
+                return False
+            self._db.execute(
+                """
+                UPDATE processed_messages
+                SET status = 'CLAIMED', attempts = attempts + 1, updated_at = ?, leased_until = ?
+                WHERE message_id = ?
+                """,
+                (now_str, lease_until, message_id),
+            )
+            return True
+
+    def mark_message_delivered(self, message_id: str, now: datetime) -> None:
+        now_str = now.isoformat()
+        with self._db:
+            self._db.execute(
+                """
+                INSERT INTO processed_messages (message_id, status, attempts, first_seen_at, updated_at, leased_until)
+                VALUES (?, 'DELIVERED', 1, ?, ?, NULL)
+                ON CONFLICT(message_id) DO UPDATE SET
+                    status = 'DELIVERED',
+                    updated_at = excluded.updated_at,
+                    leased_until = NULL
+                """,
+                (message_id, now_str, now_str),
+            )
+
+    def mark_message_completed(self, message_id: str, now: datetime) -> None:
+        now_str = now.isoformat()
+        with self._db:
+            self._db.execute(
+                """
+                INSERT INTO processed_messages (message_id, status, attempts, first_seen_at, updated_at, leased_until)
+                VALUES (?, 'COMPLETED', 1, ?, ?, NULL)
+                ON CONFLICT(message_id) DO UPDATE SET
+                    status = 'COMPLETED',
+                    updated_at = excluded.updated_at,
+                    leased_until = NULL
+                """,
+                (message_id, now_str, now_str),
+            )
+
+    def mark_message_failed(self, message_id: str, now: datetime) -> None:
+        now_str = now.isoformat()
+        with self._db:
+            self._db.execute(
+                """
+                UPDATE processed_messages
+                SET status = 'FAILED', updated_at = ?, leased_until = NULL
+                WHERE message_id = ?
+                """,
+                (now_str, message_id),
+            )
+
+    def is_message_delivered(self, message_id: str) -> bool:
+        row = self._db.execute(
+            "SELECT status FROM processed_messages WHERE message_id = ?",
+            (message_id,),
+        ).fetchone()
+        return row is not None and row["status"] in ("DELIVERED", "COMPLETED")
+
+    def prune_processed_messages(self, older_than_days: int = 60, now: datetime | None = None) -> int:
+        now = now or datetime.now(UTC)
+        cutoff = (now - timedelta(days=older_than_days)).isoformat()
+        with self._db:
+            cur = self._db.execute(
+                "DELETE FROM processed_messages WHERE updated_at < ? AND status IN ('DELIVERED', 'COMPLETED', 'FAILED')",
+                (cutoff,),
+            )
+            return cur.rowcount
 
     @staticmethod
     def _stored_email(row: sqlite3.Row) -> StoredEmail:

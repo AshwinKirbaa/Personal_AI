@@ -1,4 +1,5 @@
 import html
+from html.parser import HTMLParser
 import re
 import subprocess
 import tempfile
@@ -10,17 +11,13 @@ from email.utils import parseaddr
 from io import BytesIO
 from pathlib import Path
 from typing import BinaryIO, Callable
+from urllib.parse import parse_qs, urlparse
 
 from mail_agent.models import (
     AttachmentDisposition,
     AttachmentMeta,
     ExtractedAttachment,
 )
-
-
-_DROP_BLOCKS = re.compile(r"(?is)<(script|style|object|iframe)[^>]*>.*?</\1\s*>")
-_TAGS = re.compile(r"(?s)<[^>]+>")
-_SPACE = re.compile(r"\s+")
 
 
 @dataclass(frozen=True)
@@ -34,10 +31,148 @@ class ParsedMessage:
     raw: EmailMessage
 
 
+_DROP_BLOCKS = re.compile(r"(?is)<(script|style|object|iframe|head|svg|button)[^>]*>.*?</\1\s*>")
+_MIME_COMMENTS = re.compile(r"(?s)<!--.*?-->")
+_QUOTED_REPLY_HEADER = re.compile(
+    r"(?m)^(On\s+.+?\s+wrote:|From:\s+.+?\nSent:\s+.+?\nTo:\s+.+?\nSubject:\s+.+?|---------- Forwarded message ---------).*",
+    re.IGNORECASE,
+)
+_TRACKING_DOMAINS = {
+    "cts.indeed.com",
+    "click.google.com",
+    "mandrillapp.com",
+    "sendgrid.net",
+    "cmail19.com",
+    "cmail20.com",
+    "list-manage.com",
+    "trk.email",
+    "trk.klaviyo.com",
+}
+_BOILERPLATE_LINE_PATTERNS = [
+    re.compile(r"^(view\s+in\s+browser|view\s+online|having\s+trouble\s+viewing)", re.IGNORECASE),
+    re.compile(r"^(unsubscribe|opt\s*out|manage\s+(your\s+)?(email\s+)?(preferences|subscriptions|settings))", re.IGNORECASE),
+    re.compile(r"^(privacy\s+policy|terms\s+of\s+service|terms\s+and\s+conditions|all\s+rights\s+reserved)", re.IGNORECASE),
+    re.compile(r"^(do\s+not\s+reply\s+to\s+this\s+email|this\s+is\s+an\s+automated\s+message)", re.IGNORECASE),
+    re.compile(r"^(follow\s+us|connect\s+with\s+us|download\s+the\s+app)", re.IGNORECASE),
+]
+
+
+class _HTMLTextExtractor(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self._pieces: list[str] = []
+        self._hide_tags: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_lower = tag.lower()
+        attrs_dict = {k.lower(): (v or "") for k, v in attrs}
+        style = attrs_dict.get("style", "").lower().replace(" ", "")
+
+        if tag_lower in ("script", "style", "object", "iframe", "head", "svg"):
+            self._hide_tags.append(tag_lower)
+            return
+        if "display:none" in style or "visibility:hidden" in style:
+            self._hide_tags.append(tag_lower)
+            return
+
+        if not self._hide_tags and tag_lower in ("p", "div", "br", "hr", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6"):
+            if self._pieces and not self._pieces[-1].endswith((" ", "\n")):
+                self._pieces.append(" ")
+
+    def handle_endtag(self, tag: str) -> None:
+        tag_lower = tag.lower()
+        if self._hide_tags and self._hide_tags[-1] == tag_lower:
+            self._hide_tags.pop()
+            return
+
+        if not self._hide_tags and tag_lower in ("p", "div", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6"):
+            if self._pieces and not self._pieces[-1].endswith((" ", "\n")):
+                self._pieces.append(" ")
+
+    def handle_data(self, data: str) -> None:
+        if not self._hide_tags:
+            self._pieces.append(data)
+
+    def get_text(self) -> str:
+        return "".join(self._pieces)
+
+
+def is_tracking_or_boilerplate_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+        if not parsed.scheme or not parsed.netloc:
+            return False
+        if parsed.netloc.lower() in _TRACKING_DOMAINS:
+            return True
+        if "/v3/" in parsed.path and "indeed.com" in parsed.netloc.lower():
+            return True
+        if any(token in parsed.path.lower() for token in ("track", "click", "unsubscribe", "optout")):
+            return True
+        qs = parse_qs(parsed.query)
+        if any(k.lower().startswith("utm_") for k in qs):
+            # Check if it has tracking params
+            if len(url) > 150:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def clean_email_text(text: str) -> str:
+    # 1. Truncate quoted replies and forwarded headers
+    match = _QUOTED_REPLY_HEADER.search(text)
+    if match:
+        text = text[:match.start()]
+
+    # 2. Split lines and filter boilerplate
+    lines = text.splitlines()
+    cleaned_lines: list[str] = []
+    seen_lines: set[str] = set()
+
+    for line in lines:
+        stripped = re.sub(r"[ \t]+", " ", line).strip()
+        if not stripped:
+            if cleaned_lines and cleaned_lines[-1] != "":
+                cleaned_lines.append("")
+            continue
+
+        # Filter out tracking URLs
+        if stripped.startswith("http://") or stripped.startswith("https://"):
+            if is_tracking_or_boilerplate_url(stripped):
+                continue
+
+        # Filter out boilerplate / unsubscribe / legal lines
+        if any(pat.search(stripped) for pat in _BOILERPLATE_LINE_PATTERNS):
+            continue
+
+        # Deduplicate consecutive or exact repeated boilerplate lines (responsive templates often repeat text)
+        line_lower = stripped.lower()
+        if line_lower in seen_lines and len(stripped) < 40 and not any(c.isdigit() for c in stripped):
+            continue
+        if len(stripped) < 40:
+            seen_lines.add(line_lower)
+
+        cleaned_lines.append(stripped)
+
+    result = "\n".join(cleaned_lines).strip()
+    return result
+
+
 def sanitize_html(value: str) -> str:
-    without_active = _DROP_BLOCKS.sub(" ", value)
-    without_tags = _TAGS.sub(" ", without_active)
-    return _SPACE.sub(" ", html.unescape(without_tags)).strip()
+    # First drop active/dangerous tags and HTML comments
+    without_comments = _MIME_COMMENTS.sub(" ", value)
+    without_active = _DROP_BLOCKS.sub(" ", without_comments)
+
+    parser = _HTMLTextExtractor()
+    try:
+        parser.feed(without_active)
+        raw_text = parser.get_text()
+    except Exception:
+        # Fallback to regex tag stripper if parser encounters critical error
+        raw_text = re.sub(r"(?s)<[^>]+>", " ", without_active)
+
+    raw_text = html.unescape(raw_text)
+    return clean_email_text(raw_text)
 
 
 def parse_message(raw: bytes, max_text_chars: int = 100_000) -> ParsedMessage:
@@ -68,10 +203,10 @@ def parse_message(raw: bytes, max_text_chars: int = 100_000) -> ParsedMessage:
         if not isinstance(content, str):
             continue
         if part.get_content_type() == "text/plain":
-            plain.append(content)
+            plain.append(clean_email_text(content))
         elif part.get_content_type() == "text/html":
             html_parts.append(sanitize_html(content))
-    text = "\n".join(plain).strip() or "\n".join(html_parts).strip()
+    text = "\n".join(part for part in plain if part.strip()).strip() or "\n".join(part for part in html_parts if part.strip()).strip()
     return ParsedMessage(
         message_id=(message.get("Message-ID") or "unknown").strip("<>"),
         subject=str(message.get("Subject") or ""),

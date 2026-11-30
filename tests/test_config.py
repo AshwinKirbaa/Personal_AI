@@ -24,6 +24,8 @@ def test_settings_use_safe_resource_defaults(tmp_path: Path) -> None:
     assert settings.attachment_limit_bytes == 20 * 1024 * 1024
     assert settings.initial_backfill_days == 30
     assert settings.database_path == tmp_path / "data" / "mail-agent.sqlite3"
+    assert settings.log_path == tmp_path / "data" / "logs" / "mail-agent.log"
+    assert settings.pid_path == tmp_path / "data" / "mail_agent.pid"
 
 
 @pytest.mark.parametrize(

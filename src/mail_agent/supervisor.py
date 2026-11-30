@@ -1,14 +1,18 @@
 
 import asyncio
+import logging
 from datetime import UTC, datetime, timedelta
 from email.message import EmailMessage
 from io import BytesIO
+
+logger = logging.getLogger("mail_agent.supervisor")
 
 from mail_agent.analysis import EmailAnalyzer
 from mail_agent.discord_bot import DiscordAgent
 from mail_agent.extraction import (
     AttachmentExtractor,
     ParsedMessage,
+    clean_email_text,
     sanitize_html,
 )
 from mail_agent.gmail import GmailClient, HistoryExpired, gmail_url
@@ -93,57 +97,67 @@ class Supervisor:
         notify: bool,
         processed_at: datetime,
     ) -> None:
-        parsed = _parsed_from_envelope(envelope)
+        if not self._storage.claim_message_processing(envelope.message_id, processed_at):
+            return
 
-        extracted = []
+        try:
+            parsed = _parsed_from_envelope(envelope)
 
-        for meta in envelope.attachments:
-            if self._extractor.can_analyze(meta):
-                content = self._gmail.fetch_attachment(
+            extracted = []
+
+            for meta in envelope.attachments:
+                if self._extractor.can_analyze(meta):
+                    content = self._gmail.fetch_attachment(
+                        envelope.message_id,
+                        meta.attachment_id,
+                    )
+                    extracted.append(
+                        self._extractor.extract(meta, BytesIO(content))
+                    )
+                else:
+                    extracted.append(
+                        self._extractor.extract(meta, BytesIO())
+                    )
+
+            analyzed = await self._analyzer.analyze(
+                parsed,
+                thread_id=envelope.thread_id,
+                gmail_url=gmail_url(
                     envelope.message_id,
-                    meta.attachment_id,
-                )
-                extracted.append(
-                    self._extractor.extract(meta, BytesIO(content))
-                )
-            else:
-                extracted.append(
-                    self._extractor.extract(meta, BytesIO())
-                )
+                    envelope.thread_id,
+                ),
+                attachments=tuple(extracted),
+            )
 
-        analyzed = await self._analyzer.analyze(
-            parsed,
-            thread_id=envelope.thread_id,
-            gmail_url=gmail_url(
-                envelope.message_id,
-                envelope.thread_id,
-            ),
-            attachments=tuple(extracted),
-        )
+            stored = StoredEmail(
+                message_id=envelope.message_id,
+                thread_id=envelope.thread_id,
+                sender=envelope.sender,
+                subject=envelope.subject,
+                received_at=envelope.received_at,
+                category=analyzed.category,
+                importance=analyzed.importance,
+                summary=analyzed.summary,
+                relevant_content=analyzed.relevant_content,
+                gmail_url=analyzed.gmail_url,
+                deadline=analyzed.deadline,
+                required_action=analyzed.required_action,
+                safety_warnings=analyzed.safety_warnings,
+                attachment_findings=analyzed.attachment_findings,
+            )
 
-        stored = StoredEmail(
-            message_id=envelope.message_id,
-            thread_id=envelope.thread_id,
-            sender=envelope.sender,
-            subject=envelope.subject,
-            received_at=envelope.received_at,
-            category=analyzed.category,
-            importance=analyzed.importance,
-            summary=analyzed.summary,
-            relevant_content=analyzed.relevant_content,
-            gmail_url=analyzed.gmail_url,
-            deadline=analyzed.deadline,
-            required_action=analyzed.required_action,
-            safety_warnings=analyzed.safety_warnings,
-            attachment_findings=analyzed.attachment_findings,
-        )
-
-        self._storage.save_processed_email(
-            stored,
-            cursor,
-            alert_required=notify and analyzed.should_notify,
-            available_at=processed_at,
-        )
+            alert_needed = notify and analyzed.should_notify
+            self._storage.save_processed_email(
+                stored,
+                cursor,
+                alert_required=alert_needed,
+                available_at=processed_at,
+            )
+            if not alert_needed:
+                self._storage.mark_message_completed(envelope.message_id, processed_at)
+        except Exception:
+            self._storage.mark_message_failed(envelope.message_id, processed_at)
+            raise
 
     async def drain_alerts_once(
         self,
@@ -156,6 +170,11 @@ class Supervisor:
         if alert is None:
             return False
 
+        if alert.attempts > 3:
+            self._storage.complete_alert(alert.message_id)
+            self._storage.mark_message_failed(alert.message_id, now)
+            return True
+
         try:
             await self._discord.send_alert(alert)
         except Exception:
@@ -166,6 +185,7 @@ class Supervisor:
             raise
 
         self._storage.complete_alert(alert.message_id)
+        self._storage.mark_message_delivered(alert.message_id, now)
 
         return True
 
@@ -173,7 +193,11 @@ class Supervisor:
         self._stop.set()
 
     async def run(self) -> None:
+        logger.info("Supervisor starting run loop")
         await self._discord.start()
+
+        backoff = 1.0
+        max_backoff = 300.0
 
         try:
             while not self._stop.is_set():
@@ -183,8 +207,24 @@ class Supervisor:
                     while await self.drain_alerts_once():
                         pass
 
-                except ConnectionError:
-                    pass
+                    # Reset backoff on successful loop
+                    backoff = 1.0
+
+                except ConnectionError as exc:
+                    # Bounded exponential backoff on network failures
+                    backoff = min(backoff * 2, max_backoff)
+                    logger.warning("Network connection failure during poll cycle (backing off %.1fs): %s", backoff, exc)
+                    try:
+                        await asyncio.wait_for(
+                            self._stop.wait(),
+                            timeout=min(backoff, self._poll_interval),
+                        )
+                    except TimeoutError:
+                        pass
+                    continue
+                except Exception as exc:
+                    logger.exception("Unexpected error during poll cycle: %s", exc)
+                    raise
 
                 try:
                     await asyncio.wait_for(
@@ -195,6 +235,7 @@ class Supervisor:
                     pass
 
         finally:
+            logger.info("Supervisor stopping run loop")
             await self._discord.stop()
 
 
@@ -206,10 +247,13 @@ def _parsed_from_envelope(
     raw["From"] = envelope.sender
     raw["Subject"] = envelope.subject
 
-    text = envelope.text_body.strip()
+    text = clean_email_text(envelope.text_body.strip())
 
     if not text and envelope.html_body:
         text = sanitize_html(envelope.html_body)
+
+    # Bound content before sending to AI analysis
+    text = text[:10_000]
 
     return ParsedMessage(
         message_id=envelope.message_id,

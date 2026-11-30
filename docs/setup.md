@@ -87,19 +87,66 @@ Send a safe test email to the connected Gmail account. A useful message should a
 
 The first run indexes the previous 30 days without sending old alerts. Later restarts notify useful mail received while the laptop was off. The agent cannot monitor Gmail while Windows is shut down or asleep.
 
-## 7. Start automatically with Windows
+## 7. Start automatically with Windows (Scheduled Task)
 
 Run the registration script as your normal Windows user; administrator rights are not required:
 
 ```powershell
-.\scripts\register_startup.ps1 -Executable .\.venv\Scripts\python.exe -ConfigPath .\agent.env
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\register_startup.ps1" `
+  -Executable "D:\Projects\Mypersonalai\.venv\Scripts\python.exe" `
+  -ConfigPath "D:\Projects\Mypersonalai\agent.env"
 ```
 
-It creates or replaces only the current user's `PersonalEmailAgent` Task Scheduler entry and starts it at logon. Remove only that task with:
+This creates or updates a named Task Scheduler task `PersonalEmailAgent` configured to:
+- Trigger at user sign-in (`AtLogOn`).
+- Run without a visible console window.
+- Execute directly via `python.exe` without `uv run`.
+- Use `StartWhenAvailable` and `MultipleInstances = IgnoreNew`.
+- Automatically restart after failure (3 attempts, 1 minute interval).
+- Run continuously without execution time cutoff (`ExecutionTimeLimit = PT0S`).
 
-```powershell
-.\scripts\unregister_startup.ps1
+### Management Commands
+
+- **Start task immediately:**
+  ```powershell
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\start_agent.ps1"
+  ```
+- **Check agent & task status:**
+  ```powershell
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\agent_status.ps1"
+  ```
+- **Inspect task using PowerShell cmdlets:**
+  ```powershell
+  Get-ScheduledTask -TaskName PersonalEmailAgent | Format-List *
+  Get-ScheduledTaskInfo -TaskName PersonalEmailAgent | Format-List *
+  ```
+- **View recent logs:**
+  ```powershell
+  Get-Content -Tail 50 -Wait "D:\Projects\Mypersonalai\data\PersonalEmailAgent\logs\mail-agent.log"
+  ```
+- **Stop supervisor and any child model process:**
+  ```powershell
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\stop_agent.ps1"
+  ```
+- **Disable automatic startup:**
+  ```powershell
+  Disable-ScheduledTask -TaskName PersonalEmailAgent
+  ```
+- **Enable automatic startup:**
+  ```powershell
+  Enable-ScheduledTask -TaskName PersonalEmailAgent
+  ```
+- **Completely unregister the task:**
+  ```powershell
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File ".\scripts\unregister_startup.ps1"
+  ```
+
+### Configuring CPU Threads for Inference
+The default model command in `agent.env` configures `--threads 4`. If lower CPU usage during inference is desired, you can edit `agent.env` and change `--threads 4` to `--threads 2`:
+```dotenv
+MAIL_AGENT_MODEL_COMMAND=D:\Projects\Mypersonalai\.venv\Scripts\python.exe -m mail_agent.llama_worker --server D:\Projects\Mypersonalai\runtime\llama.cpp\llama-server.exe --model D:\Projects\Mypersonalai\runtime\models\reasoning-model\Qwen3-1.7B-Q4_K_M.gguf --threads 2 --context-size 4096 --max-tokens 512
 ```
+To revert back to 4 threads, change `--threads 2` back to `--threads 4`.
 
 ## Privacy and deletion
 

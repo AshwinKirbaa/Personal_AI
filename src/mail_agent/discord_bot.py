@@ -36,10 +36,18 @@ def render_alert(email: StoredEmail, max_chunk_chars: int = 1900) -> DiscordPayl
         f"\nAttachments:\n{chr(10).join(email.attachment_findings) or 'None'}"
     )
     available = max(1, max_chunk_chars - len(header) - 1)
-    chunks = tuple(
-        (header + "\n" + body[index : index + available])[:max_chunk_chars]
+    raw_chunks = [
+        body[index : index + available]
         for index in range(0, max(1, len(body)), available)
-    )
+    ]
+    if len(raw_chunks) > 1:
+        total = len(raw_chunks)
+        chunks = tuple(
+            (f"{header}*(Part {i+1} of {total})*\n{part}")[:max_chunk_chars]
+            for i, part in enumerate(raw_chunks)
+        )
+    else:
+        chunks = ((header + "\n" + raw_chunks[0])[:max_chunk_chars],)
     return DiscordPayload(
         chunks=chunks,
         button_label="Open original in Gmail",

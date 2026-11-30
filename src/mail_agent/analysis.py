@@ -98,7 +98,7 @@ class EmailAnalyzer:
             )
             decision = _Decision.model_validate(response.data)
         else:
-            importance = _importance(category)
+            importance = _importance(category, message.text)
             warnings = signals.reasons if category is MailCategory.SUSPICIOUS else ()
             decision = _Decision(
                 category=category,
@@ -166,45 +166,66 @@ def _classify(message: ParsedMessage) -> MailCategory:
     signals = detect_signals(message)
     if signals.has_ip_address_link and signals.has_urgent_language:
         return MailCategory.SUSPICIOUS
-    if "interview" in text:
-        return MailCategory.INTERVIEW
-    if "internship" in text:
-        return MailCategory.INTERNSHIP
-    if "deadline" in text or "due tomorrow" in text:
-        return MailCategory.DEADLINE
-    if "security alert" in text or "password changed" in text:
+
+    # Check for promotional newsletters/campaigns first before simple keyword triggers
+    is_promo_sender = any(term in message.sender.lower() for term in ("newsletter", "marketing", "promo", "noreply", "no-reply", "updates"))
+    is_promo_text = any(phrase in text for phrase in ("unsubscribe", "promotional", "sale", "special offer", "view in browser", "actively hiring", "training and placement"))
+
+    if "security alert" in text or "password changed" in text or "unauthorized" in text:
         return MailCategory.SECURITY
+    if "interview" in text and not is_promo_text:
+        return MailCategory.INTERVIEW
+    if "internship" in text and not is_promo_text:
+        return MailCategory.INTERNSHIP
+    if ("deadline" in text or "due tomorrow" in text) and not is_promo_text:
+        return MailCategory.DEADLINE
     if "login" in text or "sign-in" in text:
         return MailCategory.LOGIN
     if "account created" in text or "welcome to" in text:
         return MailCategory.ACCOUNT
-    if "please reply" in text or "can you confirm" in text:
-        return MailCategory.PERSONAL
-    if "promotional" in text or "sale" in text or "unsubscribe" in text:
-        return MailCategory.PROMOTION
     if "won a prize" in text or "claim reward" in text:
         return MailCategory.SPAM
+    if is_promo_text or is_promo_sender or "certificate" in text:
+        return MailCategory.PROMOTION
+    if "please reply" in text or "can you confirm" in text:
+        return MailCategory.PERSONAL
     return MailCategory.UNKNOWN
 
 
-def _importance(category: MailCategory) -> Importance:
-    if category in {
-        MailCategory.INTERNSHIP,
-        MailCategory.INTERVIEW,
-        MailCategory.DEADLINE,
-        MailCategory.LOGIN,
-        MailCategory.SECURITY,
-        MailCategory.SUSPICIOUS,
-    }:
+def _importance(category: MailCategory, text: str = "") -> Importance:
+    lowered = text.lower()
+    # Security alerts, password resets, account compromise are genuinely HIGH/CRITICAL
+    if category in {MailCategory.SECURITY, MailCategory.SUSPICIOUS}:
         return Importance.HIGH
+    if category in {MailCategory.INTERVIEW, MailCategory.DEADLINE}:
+        return Importance.HIGH
+    if category is MailCategory.INTERNSHIP:
+        return Importance.MEDIUM
     if category in {MailCategory.PROMOTION, MailCategory.SPAM}:
+        # Ordinary promotional emails or certificate notices are LOW unless urgent security or account issue
+        if "security" in lowered or "account compromised" in lowered:
+            return Importance.HIGH
         return Importance.LOW
     return Importance.MEDIUM
 
 
 def _detect_action(text: str) -> str | None:
     lowered = text.lower()
-    for phrase in ("apply", "choose", "reply", "confirm", "verify"):
-        if phrase in lowered:
-            return text.strip()[:500]
+    # Check for concise actions
+    if "download the certificate" in lowered or "look at your certificate" in lowered or "download your certificate" in lowered:
+        return "Download the certificate"
+    if "password" in lowered and ("reset" in lowered or "changed" in lowered):
+        return "Review security activity and reset password if unauthorized"
+    if "check activity" in lowered or "secure your account" in lowered:
+        return "Check Google account activity"
+    if "verify" in lowered and "email" in lowered:
+        return "Verify your email address"
+    if "choose a slot" in lowered or "select a slot" in lowered:
+        return "Choose an interview slot"
+    if "confirm" in lowered and "attendance" in lowered:
+        return "Confirm attendance"
+    if "apply now" in lowered:
+        return "Review program details and apply if interested"
+    if "reply" in lowered:
+        return "Reply to sender"
     return None
