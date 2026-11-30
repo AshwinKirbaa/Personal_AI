@@ -4,6 +4,7 @@ import getpass
 import logging
 from logging.handlers import RotatingFileHandler
 import os
+import re
 import shlex
 import sys
 from collections.abc import Callable, Sequence
@@ -23,14 +24,57 @@ from mail_agent.supervisor import Supervisor
 logger = logging.getLogger("mail_agent")
 
 
+OAUTH_SENSITIVE_PATTERNS = [
+    re.compile(r"accounts\.google\.com/o/oauth2"),
+    re.compile(r"state="),
+    re.compile(r"code_challenge="),
+    re.compile(r"client_id="),
+    re.compile(r"redirect_uri="),
+]
+
+
+def redact_sensitive_oauth_text(text: str) -> str:
+    # Redact full OAuth authorization URLs
+    text = re.sub(
+        r"https?://accounts\.google\.com/o/oauth2[^\s'\"]*",
+        "[REDACTED_OAUTH_URL]",
+        text,
+    )
+    # Redact query parameters or sensitive fragments containing OAuth parameters
+    text = re.sub(r"(?i)(state)=[\w\-.~%]+", r"\1=[REDACTED]", text)
+    text = re.sub(r"(?i)(code_challenge)=[\w\-.~%]+", r"\1=[REDACTED]", text)
+    text = re.sub(r"(?i)(client_id)=[\w\-.~%@]+", r"\1=[REDACTED]", text)
+    text = re.sub(r"(?i)(redirect_uri)=[\w\-.~%:/]+", r"\1=[REDACTED]", text)
+    text = re.sub(r"(?i)(token|client_secret|password|api[_-]?key)=[\w\-.~]+", r"\1=[REDACTED]", text)
+    text = re.sub(r"(?i)bearer\s+[\w\-.~]+", "Bearer [REDACTED]", text)
+    return text
+
+
+class OAuthRedactionFilter(logging.Filter):
+    """Filter that intercepts log records and redacts any OAuth URLs or sensitive parameters."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.msg:
+            if isinstance(record.msg, str):
+                record.msg = redact_sensitive_oauth_text(record.msg)
+        if record.args:
+            if isinstance(record.args, dict):
+                record.args = {
+                    k: redact_sensitive_oauth_text(v) if isinstance(v, str) else v
+                    for k, v in record.args.items()
+                }
+            elif isinstance(record.args, tuple):
+                record.args = tuple(
+                    redact_sensitive_oauth_text(a) if isinstance(a, str) else a
+                    for a in record.args
+                )
+        return True
+
+
 class _RedactingFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
         msg = super().format(record)
-        # Redact any OAuth URLs, tokens, keys
-        msg = re.sub(r"https://accounts\.google\.com[^\s]+", "[REDACTED_OAUTH_URL]", msg)
-        msg = re.sub(r"(?i)(token|client_secret|password|api[_-]?key)=[\w\-.~]+", r"\1=[REDACTED]", msg)
-        msg = re.sub(r"(?i)bearer\s+[\w\-.~]+", "Bearer [REDACTED]", msg)
-        return msg
+        return redact_sensitive_oauth_text(msg)
 
 
 def configure_logging(log_path: Path) -> None:
@@ -51,7 +95,12 @@ def configure_logging(log_path: Path) -> None:
         datefmt="%Y-%m-%d %H:%M:%S",
     )
     file_handler.setFormatter(formatter)
+    file_handler.addFilter(OAuthRedactionFilter())
     root.addHandler(file_handler)
+
+    # Explicitly configure third-party oauth logger to never write unredacted OAuth URLs
+    oauth_logger = logging.getLogger("google_auth_oauthlib.flow")
+    oauth_logger.addFilter(OAuthRedactionFilter())
 
 
 class SingleInstanceLock:

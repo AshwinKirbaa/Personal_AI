@@ -172,3 +172,43 @@ def test_expired_history_is_explicit_and_network_errors_propagate() -> None:
     with pytest.raises(ConnectionError, match="offline"):
         GmailClient(transport).changes_after("10")
 
+
+def test_authorize_configures_oauth_logging(tmp_path) -> None:
+    import logging
+
+    class Credentials:
+        def to_json(self) -> str:
+            return '{"token":"secret"}'
+
+    class Flow:
+        def run_local_server(self, port: int) -> Credentials:
+            # When flow logs during run_local_server, it shouldn't log raw url
+            logging.getLogger("google_auth_oauthlib.flow").info(
+                "Please visit this URL to authorize this application: https://accounts.google.com/o/oauth2/auth?state=xyz&client_id=123"
+            )
+            return Credentials()
+
+    def flow_factory(path: str, scopes: list[str]) -> Flow:
+        return Flow()
+
+    secret_path = tmp_path / "client.json"
+    store = MemorySecretStore()
+
+    log_records = []
+    class MemoryHandler(logging.Handler):
+        def emit(self, record):
+            log_records.append(self.format(record))
+
+    handler = MemoryHandler()
+    oauth_logger = logging.getLogger("google_auth_oauthlib.flow")
+    oauth_logger.addHandler(handler)
+    try:
+        GmailClient.authorize(secret_path, store, flow_factory=flow_factory, transport_factory=lambda creds: FakeTransport())
+        logged_text = "\n".join(log_records)
+        assert "accounts.google.com/o/oauth2" not in logged_text
+        assert "state=xyz" not in logged_text
+        assert "client_id=123" not in logged_text
+    finally:
+        oauth_logger.removeHandler(handler)
+
+

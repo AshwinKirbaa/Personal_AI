@@ -11,6 +11,48 @@ from mail_agent.models import AttachmentMeta, EmailEnvelope
 from mail_agent.secrets import SecretStore
 
 
+def configure_oauth_logging() -> None:
+    """Configure google_auth_oauthlib.flow logger to prevent writing raw OAuth URLs."""
+    import logging
+    import re
+
+    oauth_logger = logging.getLogger("google_auth_oauthlib.flow")
+
+    class _Filter(logging.Filter):
+        def filter(self, record: logging.LogRecord) -> bool:
+            def redact(text: str) -> str:
+                text = re.sub(
+                    r"https?://accounts\.google\.com/o/oauth2[^\s'\"]*",
+                    "[REDACTED_OAUTH_URL]",
+                    text,
+                )
+                text = re.sub(r"(?i)(state)=[\w\-.~%]+", r"\1=[REDACTED]", text)
+                text = re.sub(r"(?i)(code_challenge)=[\w\-.~%]+", r"\1=[REDACTED]", text)
+                text = re.sub(r"(?i)(client_id)=[\w\-.~%@]+", r"\1=[REDACTED]", text)
+                text = re.sub(r"(?i)(redirect_uri)=[\w\-.~%:/]+", r"\1=[REDACTED]", text)
+                return text
+
+            if record.msg and isinstance(record.msg, str):
+                record.msg = redact(record.msg)
+            if record.args:
+                if isinstance(record.args, dict):
+                    record.args = {
+                        k: redact(v) if isinstance(v, str) else v
+                        for k, v in record.args.items()
+                    }
+                elif isinstance(record.args, tuple):
+                    record.args = tuple(
+                        redact(a) if isinstance(a, str) else a for a in record.args
+                    )
+            return True
+
+    # Avoid duplicate filters
+    for f in list(oauth_logger.filters):
+        if f.__class__.__name__ == "_Filter":
+            return
+    oauth_logger.addFilter(_Filter())
+
+
 GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 _CREDENTIAL_KEY = "gmail-oauth-credentials"
 
@@ -55,6 +97,7 @@ class GmailClient:
                 json.loads(stored), [GMAIL_READONLY_SCOPE]
             )
         if credentials is None or not credentials.valid:
+            configure_oauth_logging()
             if flow_factory is None:
                 from google_auth_oauthlib.flow import InstalledAppFlow
 

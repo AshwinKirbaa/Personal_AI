@@ -151,4 +151,52 @@ def test_cli_module_execution_prints_help() -> None:
     assert "setup" in completed.stdout
 
 
+def test_oauth_log_redaction_and_third_party_logger_configuration(tmp_path: Path) -> None:
+    import logging
+    from mail_agent.cli import configure_logging
+
+    log_file = tmp_path / "test-mail-agent.log"
+    configure_logging(log_file)
+
+    oauth_logger = logging.getLogger("google_auth_oauthlib.flow")
+    sample_url = (
+        "Please visit this URL to authorize this application: "
+        "https://accounts.google.com/o/oauth2/auth?response_type=code"
+        "&client_id=123456789-abc.apps.googleusercontent.com"
+        "&redirect_uri=http%3A%2F%2Flocalhost%3A8080%2F"
+        "&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fgmail.readonly"
+        "&state=secret_state_token_xyz"
+        "&code_challenge=test_code_challenge_123"
+        "&code_challenge_method=S256"
+    )
+
+    oauth_logger.info(sample_url)
+
+    # Also log directly to root logger with individual sensitive parameters
+    root_logger = logging.getLogger("mail_agent")
+    root_logger.info("Redirect uri is redirect_uri=http://localhost:8080/ with state=sensitive123")
+    root_logger.info("Credentials client_id=sample_client_id and code_challenge=sample_challenge")
+
+    # Flush all handlers
+    for h in logging.getLogger().handlers:
+        h.flush()
+
+    content = log_file.read_text(encoding="utf-8")
+
+    # Required: Redact any message containing the forbidden patterns
+    assert "accounts.google.com/o/oauth2" not in content
+    assert "state=secret_state_token_xyz" not in content
+    assert "code_challenge=test_code_challenge_123" not in content
+    assert "client_id=123456789-abc" not in content
+    assert "redirect_uri=http%3A%2F%2Flocalhost" not in content
+    assert "state=sensitive123" not in content
+    assert "client_id=sample_client_id" not in content
+    assert "code_challenge=sample_challenge" not in content
+    assert "redirect_uri=http://localhost" not in content
+
+    # Verify redaction placeholders are present
+    assert "[REDACTED" in content
+
+
+
 
