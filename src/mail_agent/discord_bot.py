@@ -71,11 +71,21 @@ def _embed_color(email: StoredEmail) -> int:
     return 0x2ECC71  # Green
 
 
+def _format_ist(dt: datetime) -> str:
+    from zoneinfo import ZoneInfo
+
+    ist_dt = dt.astimezone(ZoneInfo("Asia/Kolkata"))
+    return f"{ist_dt.strftime('%d %B %Y, %I:%M %p')} IST"
+
+
 def _format_deadline(email: StoredEmail) -> str:
-    if email.deadline is not None:
-        return email.deadline.strftime("%d %B %Y, %I:%M %p %Z").strip()
     if email.deadline_text:
-        return mask_sensitive(email.deadline_text)[:1024]
+        text = mask_sensitive(email.deadline_text.strip())
+        if email.deadline is not None and "ist" not in text.lower() and "+05:30" not in text:
+            return f"{text} • {_format_ist(email.deadline)}"[:1024]
+        return text[:1024]
+    if email.deadline is not None:
+        return _format_ist(email.deadline)
     return "Not specified"
 
 

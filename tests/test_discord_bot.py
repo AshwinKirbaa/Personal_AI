@@ -191,6 +191,95 @@ async def test_show_details_button_is_ephemeral_authorized_and_persistent_after_
     assert "999888" not in joined
 
 
+def test_deadline_display_cases() -> None:
+    from mail_agent.discord_bot import _format_deadline
+
+    # 1. Explicit IST deadline preserves grounded deadline_text
+    ist_email = StoredEmail(
+        message_id="d1",
+        thread_id="t1",
+        sender="a@b.com",
+        subject="Hackathon",
+        received_at=NOW,
+        category=MailCategory.DEADLINE,
+        importance=Importance.HIGH,
+        summary="Submit",
+        relevant_content="Submit",
+        gmail_url="https://mail.google.com/mail/u/0/#all/t1",
+        deadline=datetime(2026, 12, 6, 18, 29, tzinfo=UTC),
+        deadline_text="6 December 2026, 11:59 PM IST",
+    )
+    assert _format_deadline(ist_email) == "6 December 2026, 11:59 PM IST"
+
+    # 2. UTC deadline only is converted to Asia/Kolkata IST (never UTC)
+    utc_email = StoredEmail(
+        message_id="d2",
+        thread_id="t2",
+        sender="a@b.com",
+        subject="Hackathon",
+        received_at=NOW,
+        category=MailCategory.DEADLINE,
+        importance=Importance.HIGH,
+        summary="Submit",
+        relevant_content="Submit",
+        gmail_url="https://mail.google.com/mail/u/0/#all/t2",
+        deadline=datetime(2026, 12, 6, 18, 29, tzinfo=UTC),
+    )
+    formatted_utc = _format_deadline(utc_email)
+    assert "IST" in formatted_utc
+    assert "UTC" not in formatted_utc
+    assert "06 December 2026, 11:59 PM IST" == formatted_utc
+
+    # 3. Another timezone shows original deadline • corresponding IST time
+    pst_email = StoredEmail(
+        message_id="d3",
+        thread_id="t3",
+        sender="a@b.com",
+        subject="Hackathon",
+        received_at=NOW,
+        category=MailCategory.DEADLINE,
+        importance=Importance.HIGH,
+        summary="Submit",
+        relevant_content="Submit",
+        gmail_url="https://mail.google.com/mail/u/0/#all/t3",
+        deadline=datetime(2026, 12, 6, 18, 29, tzinfo=UTC),
+        deadline_text="6 December 2026, 10:29 AM PST",
+    )
+    assert _format_deadline(pst_email) == "6 December 2026, 10:29 AM PST • 06 December 2026, 11:59 PM IST"
+
+    # 4. Date without a year
+    no_year_email = StoredEmail(
+        message_id="d4",
+        thread_id="t4",
+        sender="a@b.com",
+        subject="Event",
+        received_at=NOW,
+        category=MailCategory.DEADLINE,
+        importance=Importance.MEDIUM,
+        summary="Event",
+        relevant_content="Event",
+        gmail_url="https://mail.google.com/mail/u/0/#all/t4",
+        deadline=None,
+        deadline_text="12 December — year not stated.",
+    )
+    assert _format_deadline(no_year_email) == "12 December — year not stated."
+
+    # 5. No deadline
+    none_email = StoredEmail(
+        message_id="d5",
+        thread_id="t5",
+        sender="a@b.com",
+        subject="Info",
+        received_at=NOW,
+        category=MailCategory.PERSONAL,
+        importance=Importance.LOW,
+        summary="Info",
+        relevant_content="Info",
+        gmail_url="https://mail.google.com/mail/u/0/#all/t5",
+    )
+    assert _format_deadline(none_email) == "Not specified"
+
+
 @pytest.mark.asyncio
 async def test_authorized_question_retrieves_answers_and_sends_citations() -> None:
     store = FakeStore([stored()])
