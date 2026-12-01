@@ -25,11 +25,22 @@ class Answer(BaseModel):
 class _Decision(BaseModel):
     category: MailCategory
     importance: Importance
+    title: str | None = None
+    objective: str | None = None
+    why_it_matters: str | None = None
+    key_points: tuple[str, ...] = ()
     summary: str = Field(min_length=1)
     relevant_content: str = Field(min_length=1)
     deadline: datetime | None = None
+    deadline_text: str | None = None
+    normalized_deadline: datetime | None = None
+    deadline_evidence: str | None = None
     required_action: str | None = None
+    outcome: str | None = None
+    risks_or_uncertainties: tuple[str, ...] = ()
+    detail_points: tuple[str, ...] = ()
     safety_warnings: tuple[str, ...] = ()
+    should_notify: bool | None = None
 
 
 class _AnswerResult(BaseModel):
@@ -72,6 +83,7 @@ class EmailAnalyzer:
         thread_id: str,
         gmail_url: str,
         attachments: tuple[ExtractedAttachment, ...] = (),
+        received_at: datetime | None = None,
     ) -> AnalyzedEmail:
         category = _classify(message)
         signals = detect_signals(message)
@@ -86,6 +98,7 @@ class EmailAnalyzer:
                     task="classify_and_summarize_email",
                     content=json.dumps(
                         {
+                            "received_at": received_at.isoformat() if received_at else None,
                             "subject": message.subject,
                             "sender": message.sender,
                             "body": message.text,
@@ -100,30 +113,61 @@ class EmailAnalyzer:
         else:
             importance = _importance(category, message.text)
             warnings = signals.reasons if category is MailCategory.SUSPICIOUS else ()
+            cleaned_lines = [
+                line.strip(" -*\u2022\t")
+                for line in message.text.splitlines()
+                if line.strip(" -*\u2022\t")
+            ]
             decision = _Decision(
                 category=category,
                 importance=importance,
+                title=(message.subject or "Email without a subject").splitlines()[0][:256],
+                objective=message.subject or "Review this email.",
+                why_it_matters=f"{category.value.capitalize()} message from {message.sender}.",
+                key_points=tuple(cleaned_lines[:5]),
                 summary=message.subject or "Email without a subject",
                 relevant_content=message.text.strip() or message.subject or "No text content",
                 required_action=_detect_action(message.text),
+                detail_points=tuple(cleaned_lines[5:15]),
                 safety_warnings=warnings,
             )
-        notify = decide_notification(
-            decision.category,
-            decision.importance,
-            decision.deadline,
-            decision.required_action,
-            uncertain,
+
+        effective_deadline, deadline_text = _sanitize_deadline(
+            decision.normalized_deadline or decision.deadline,
+            decision.deadline_text,
+            decision.deadline_evidence,
+            f"{message.subject}\n{message.text}",
+            received_at,
+        )
+        notify = (
+            decision.should_notify
+            if decision.should_notify is not None
+            else decide_notification(
+                decision.category,
+                decision.importance,
+                effective_deadline,
+                decision.required_action,
+                uncertain,
+            )
         )
         return AnalyzedEmail(
             message_id=message.message_id,
             thread_id=thread_id,
             category=decision.category,
             importance=decision.importance,
+            title=decision.title,
+            objective=decision.objective,
+            why_it_matters=decision.why_it_matters,
+            key_points=decision.key_points,
             summary=decision.summary,
             relevant_content=decision.relevant_content,
-            deadline=decision.deadline,
+            deadline=effective_deadline,
+            deadline_text=deadline_text,
+            deadline_evidence=decision.deadline_evidence,
             required_action=decision.required_action,
+            outcome=decision.outcome,
+            risks_or_uncertainties=decision.risks_or_uncertainties,
+            detail_points=decision.detail_points,
             safety_warnings=decision.safety_warnings,
             attachment_findings=findings,
             should_notify=notify,

@@ -84,6 +84,15 @@ class AnalyzedEmail(FrozenModel):
     attachment_findings: tuple[str, ...]
     should_notify: bool
     gmail_url: str = Field(min_length=1)
+    title: str | None = None
+    objective: str | None = None
+    why_it_matters: str | None = None
+    key_points: tuple[str, ...] = ()
+    deadline_text: str | None = None
+    deadline_evidence: str | None = None
+    outcome: str | None = None
+    risks_or_uncertainties: tuple[str, ...] = ()
+    detail_points: tuple[str, ...] = ()
 
     _deadline_timezone = field_validator("deadline")(
         lambda value: None if value is None else _require_timezone(value)
@@ -105,6 +114,15 @@ class StoredEmail(FrozenModel):
     required_action: str | None = None
     safety_warnings: tuple[str, ...] = ()
     attachment_findings: tuple[str, ...] = ()
+    title: str | None = None
+    objective: str | None = None
+    why_it_matters: str | None = None
+    key_points: tuple[str, ...] = ()
+    deadline_text: str | None = None
+    deadline_evidence: str | None = None
+    outcome: str | None = None
+    risks_or_uncertainties: tuple[str, ...] = ()
+    detail_points: tuple[str, ...] = ()
 
     _timezone = field_validator("received_at")(_require_timezone)
     _deadline_timezone = field_validator("deadline")(

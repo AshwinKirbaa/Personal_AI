@@ -40,11 +40,22 @@ class LlamaWorkerConfig:
 class _ClassificationResult(BaseModel):
     category: str = Field(pattern="^(internship|interview|deadline|login|account|security|personal|promotion|spam|suspicious|unknown)$")
     importance: str = Field(pattern="^(low|medium|high|critical)$")
+    title: str | None = None
+    objective: str | None = None
+    why_it_matters: str | None = None
+    key_points: list[str] = Field(default_factory=list)
     summary: str = Field(min_length=1)
     relevant_content: str = Field(min_length=1)
     deadline: str | None = None
+    deadline_text: str | None = None
+    normalized_deadline: str | None = None
+    deadline_evidence: str | None = None
     required_action: str | None = None
-    safety_warnings: list[str]
+    outcome: str | None = None
+    risks_or_uncertainties: list[str] = Field(default_factory=list)
+    detail_points: list[str] = Field(default_factory=list)
+    safety_warnings: list[str] = Field(default_factory=list)
+    should_notify: bool = True
 
 
 class _EvidenceAnswer(BaseModel):
@@ -59,6 +70,10 @@ def schema_for_task(task: str) -> dict[str, Any]:
             "properties": {
                 "category": {"type": "string", "enum": _CATEGORIES},
                 "importance": {"type": "string", "enum": _IMPORTANCE},
+                "title": {"type": ["string", "null"]},
+                "objective": {"type": ["string", "null"]},
+                "why_it_matters": {"type": ["string", "null"]},
+                "key_points": {"type": "array", "items": {"type": "string"}},
                 "summary": {"type": "string", "minLength": 1},
                 "relevant_content": {"type": "string", "minLength": 1},
                 "deadline": {
@@ -68,14 +83,26 @@ def schema_for_task(task: str) -> dict[str, Any]:
                     ],
                     "description": (
                         "ISO-8601 datetime only when the evidence supplies enough date and "
-                        "timezone information; use null for relative deadlines"
+                        "timezone information; use null for relative or ambiguous deadlines"
                     ),
                 },
+                "deadline_text": {"type": ["string", "null"]},
+                "normalized_deadline": {
+                    "anyOf": [
+                        {"type": "string", "format": "date-time"},
+                        {"type": "null"},
+                    ]
+                },
+                "deadline_evidence": {"type": ["string", "null"]},
                 "required_action": {"type": ["string", "null"]},
+                "outcome": {"type": ["string", "null"]},
+                "risks_or_uncertainties": {"type": "array", "items": {"type": "string"}},
+                "detail_points": {"type": "array", "items": {"type": "string"}},
                 "safety_warnings": {
                     "type": "array",
                     "items": {"type": "string"},
                 },
+                "should_notify": {"type": "boolean"},
             },
             "required": [
                 "category", "importance", "summary", "relevant_content",
