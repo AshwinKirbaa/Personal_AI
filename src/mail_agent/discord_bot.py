@@ -72,9 +72,14 @@ def _embed_color(email: StoredEmail) -> int:
 
 
 def _format_ist(dt: datetime) -> str:
-    from zoneinfo import ZoneInfo
+    from datetime import timedelta, timezone
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-    ist_dt = dt.astimezone(ZoneInfo("Asia/Kolkata"))
+    try:
+        ist_tz: Any = ZoneInfo("Asia/Kolkata")
+    except ZoneInfoNotFoundError:
+        ist_tz = timezone(timedelta(hours=5, minutes=30), "IST")
+    ist_dt = dt.astimezone(ist_tz)
     return f"{ist_dt.strftime('%d %B %Y, %I:%M %p')} IST"
 
 
