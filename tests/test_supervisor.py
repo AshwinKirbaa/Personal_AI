@@ -283,3 +283,157 @@ async def test_run_stops_and_propagates_authorization_failure(tmp_path: Path) ->
 
     assert discord.started is False
 
+
+@pytest.mark.asyncio
+async def test_startup_timeout_followed_by_success_is_retried_without_duplicate_notification(
+    tmp_path: Path,
+) -> None:
+    from mail_agent.inference import InferenceError
+
+    gmail = FakeGmail([])
+    discord = FakeDiscord()
+    app, store = supervisor(tmp_path, gmail, discord=discord)
+    app._inference_backoff_base = 0.0
+    await app.poll_once(NOW)
+
+    m1 = envelope("m1")
+    gmail.messages["m1"] = m1
+    gmail.changes = SyncBatch(("m1",), "cursor-2")
+
+    attempts = 0
+    original_analyze = app._analyzer.analyze
+
+    async def flaky_analyze(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise InferenceError("llama-server startup timed out")
+        return await original_analyze(*args, **kwargs)
+
+    app._analyzer.analyze = flaky_analyze
+
+    await app.poll_once(NOW)
+    while await app.drain_alerts_once(NOW):
+        pass
+
+    assert attempts == 2
+    assert store.get_email("m1") is not None
+    assert len(discord.alerts) == 1
+
+    # Subsequent poll must not duplicate notification
+    gmail.changes = SyncBatch(("m1",), "cursor-3")
+    await app.poll_once(NOW)
+    while await app.drain_alerts_once(NOW):
+        pass
+    assert len(discord.alerts) == 1
+
+
+@pytest.mark.asyncio
+async def test_permanent_inference_failure_dead_letters_and_processes_later_messages(
+    tmp_path: Path, caplog
+) -> None:
+    import logging
+    from mail_agent.inference import InferenceError
+
+    gmail = FakeGmail([])
+    discord = FakeDiscord()
+    app, store = supervisor(tmp_path, gmail, discord=discord)
+    app._inference_backoff_base = 0.0
+    app._poll_interval = 0.001
+    await app.poll_once(NOW)
+
+    m1 = envelope("m1")
+    m2 = envelope("m2")
+    gmail.messages.update({"m1": m1, "m2": m2})
+    gmail.changes = SyncBatch(("m1", "m2"), "cursor-2")
+
+    original_analyze = app._analyzer.analyze
+
+    async def failing_for_m1(parsed, *args, **kwargs):
+        if parsed.message_id == "m1":
+            raise InferenceError("llama-server startup timed out")
+        return await original_analyze(parsed, *args, **kwargs)
+
+    app._analyzer.analyze = failing_for_m1
+
+    with caplog.at_level(logging.INFO, logger="mail_agent.supervisor"):
+        await app.poll_once(NOW)
+        while await app.drain_alerts_once(NOW):
+            pass
+
+    assert store.get_email("m1") is None
+    assert store.get_email("m2") is not None
+    assert len(discord.alerts) == 1
+    assert store.get_message_attempts("m1") == 3
+    row = store._db.execute(
+        "SELECT status FROM processed_messages WHERE message_id = 'm1'"
+    ).fetchone()
+    assert row["status"] == "FAILED"
+    assert "Poll cycle heartbeat: processed=0 notified=1 skipped=0 retrying=0 failed=1" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_failed_work_survives_restart_and_cursor_advancement(tmp_path: Path) -> None:
+    from mail_agent.inference import InferenceError
+
+    gmail = FakeGmail([])
+    discord = FakeDiscord()
+    app1, store1 = supervisor(tmp_path, gmail, discord=discord)
+    await app1.poll_once(NOW)
+
+    m1 = envelope("m1")
+    gmail.messages["m1"] = m1
+    # Simulate persisted RETRY state after cursor already advanced past m1
+    store1.claim_message_processing("m1", NOW)
+    store1.mark_message_retry("m1", NOW, NOW, notify=True)
+    store1.advance_cursor("cursor-advanced", NOW)
+
+    # New Supervisor instance after restart, Gmail returns no new changes
+    gmail.changes = SyncBatch((), "cursor-advanced")
+    app2, store2 = supervisor(tmp_path, gmail, discord=discord)
+    app2._inference_backoff_base = 0.0
+
+    await app2.poll_once(NOW)
+    while await app2.drain_alerts_once(NOW):
+        pass
+
+    assert store2.get_email("m1") is not None
+    assert len(discord.alerts) == 1
+
+
+@pytest.mark.asyncio
+async def test_supervisor_run_continues_after_permanent_inference_failure(tmp_path: Path) -> None:
+    from mail_agent.inference import InferenceError
+
+    gmail = FakeGmail([])
+    discord = FakeDiscord()
+    app, store = supervisor(tmp_path, gmail, discord=discord)
+    app._inference_backoff_base = 0.0
+    app._poll_interval = 0.001
+    await app.poll_once(NOW)
+
+    m1 = envelope("m1")
+    gmail.messages["m1"] = m1
+    gmail.changes = SyncBatch(("m1",), "cursor-2")
+
+    async def always_fail(*args, **kwargs):
+        raise InferenceError("llama-server startup timed out")
+
+    app._analyzer.analyze = always_fail
+
+    polls = 0
+    original_poll = app.poll_once
+
+    async def counted_poll():
+        nonlocal polls
+        polls += 1
+        await original_poll()
+        if polls >= 2:
+            app.request_stop()
+
+    app.poll_once = counted_poll
+    await app.run()
+
+    assert polls == 2
+    assert discord.started is False
+

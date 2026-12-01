@@ -200,6 +200,24 @@ def test_run_job_starts_local_server_returns_data_and_terminates(tmp_path: Path)
     assert process.terminated is True
 
 
+def test_startup_timeout_defaults_to_90s_and_is_configurable(monkeypatch) -> None:
+    from mail_agent.llama_worker import LlamaWorkerConfig, build_parser
+
+    assert LlamaWorkerConfig(server=Path("s"), model=Path("m")).startup_timeout_seconds == 90.0
+
+    args = build_parser().parse_args(["--server", "s", "--model", "m"])
+    assert args.startup_timeout_seconds == 90.0
+
+    args_cli = build_parser().parse_args(
+        ["--server", "s", "--model", "m", "--startup-timeout-seconds", "150"]
+    )
+    assert args_cli.startup_timeout_seconds == 150.0
+
+    monkeypatch.setenv("MAIL_AGENT_LLAMA_STARTUP_TIMEOUT_SECONDS", "120")
+    args_env = build_parser().parse_args(["--server", "s", "--model", "m"])
+    assert args_env.startup_timeout_seconds == 120.0
+
+
 def test_run_job_terminates_server_when_response_is_invalid(tmp_path: Path) -> None:
     server = tmp_path / "llama-server.exe"
     model = tmp_path / "model.gguf"
@@ -221,6 +239,24 @@ def test_run_job_terminates_server_when_response_is_invalid(tmp_path: Path) -> N
         )
 
     assert process.terminated is True
+
+
+def test_startup_timeout_defaults_to_90s_and_is_configurable(monkeypatch) -> None:
+    from mail_agent.llama_worker import LlamaWorkerConfig, build_parser
+
+    assert LlamaWorkerConfig(server=Path("s"), model=Path("m")).startup_timeout_seconds == 90.0
+
+    args = build_parser().parse_args(["--server", "s", "--model", "m"])
+    assert args.startup_timeout_seconds == 90.0
+
+    args_cli = build_parser().parse_args(
+        ["--server", "s", "--model", "m", "--startup-timeout-seconds", "150"]
+    )
+    assert args_cli.startup_timeout_seconds == 150.0
+
+    monkeypatch.setenv("MAIL_AGENT_LLAMA_STARTUP_TIMEOUT_SECONDS", "120")
+    args_env = build_parser().parse_args(["--server", "s", "--model", "m"])
+    assert args_env.startup_timeout_seconds == 120.0
 
 
 def test_run_job_rejects_domain_invalid_result_and_terminates(tmp_path: Path) -> None:
@@ -245,6 +281,24 @@ def test_run_job_rejects_domain_invalid_result_and_terminates(tmp_path: Path) ->
     assert process.terminated is True
 
 
+def test_startup_timeout_defaults_to_90s_and_is_configurable(monkeypatch) -> None:
+    from mail_agent.llama_worker import LlamaWorkerConfig, build_parser
+
+    assert LlamaWorkerConfig(server=Path("s"), model=Path("m")).startup_timeout_seconds == 90.0
+
+    args = build_parser().parse_args(["--server", "s", "--model", "m"])
+    assert args.startup_timeout_seconds == 90.0
+
+    args_cli = build_parser().parse_args(
+        ["--server", "s", "--model", "m", "--startup-timeout-seconds", "150"]
+    )
+    assert args_cli.startup_timeout_seconds == 150.0
+
+    monkeypatch.setenv("MAIL_AGENT_LLAMA_STARTUP_TIMEOUT_SECONDS", "120")
+    args_env = build_parser().parse_args(["--server", "s", "--model", "m"])
+    assert args_env.startup_timeout_seconds == 120.0
+
+
 def test_pid_file_failure_still_terminates_server(tmp_path: Path) -> None:
     server = tmp_path / "llama-server.exe"
     model = tmp_path / "model.gguf"
@@ -261,4 +315,22 @@ def test_pid_file_failure_still_terminates_server(tmp_path: Path) -> None:
             sleep=lambda _: None,
         )
     assert process.terminated is True
+
+
+def test_startup_timeout_defaults_to_90s_and_is_configurable(monkeypatch) -> None:
+    from mail_agent.llama_worker import LlamaWorkerConfig, build_parser
+
+    assert LlamaWorkerConfig(server=Path("s"), model=Path("m")).startup_timeout_seconds == 90.0
+
+    args = build_parser().parse_args(["--server", "s", "--model", "m"])
+    assert args.startup_timeout_seconds == 90.0
+
+    args_cli = build_parser().parse_args(
+        ["--server", "s", "--model", "m", "--startup-timeout-seconds", "150"]
+    )
+    assert args_cli.startup_timeout_seconds == 150.0
+
+    monkeypatch.setenv("MAIL_AGENT_LLAMA_STARTUP_TIMEOUT_SECONDS", "120")
+    args_env = build_parser().parse_args(["--server", "s", "--model", "m"])
+    assert args_env.startup_timeout_seconds == 120.0
 

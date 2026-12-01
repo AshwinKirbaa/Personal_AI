@@ -72,7 +72,9 @@ class Storage:
                 attempts INTEGER NOT NULL DEFAULT 0,
                 first_seen_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                leased_until TEXT
+                leased_until TEXT,
+                next_retry_at TEXT,
+                notify INTEGER NOT NULL DEFAULT 1
             );
 
             CREATE TABLE IF NOT EXISTS pending_alerts (
@@ -84,6 +86,16 @@ class Storage:
             );
             """
         )
+        cols = {
+            row["name"]
+            for row in self._db.execute("PRAGMA table_info(processed_messages)").fetchall()
+        }
+        if "next_retry_at" not in cols:
+            self._db.execute("ALTER TABLE processed_messages ADD COLUMN next_retry_at TEXT")
+        if "notify" not in cols:
+            self._db.execute(
+                "ALTER TABLE processed_messages ADD COLUMN notify INTEGER NOT NULL DEFAULT 1"
+            )
         self._db.commit()
 
     def get_sync_state(self) -> SyncState | None:
@@ -342,7 +354,7 @@ class Storage:
             status = row["status"]
             attempts = row["attempts"]
             leased_until = row["leased_until"]
-            if status in ("COMPLETED", "DELIVERED"):
+            if status in ("COMPLETED", "DELIVERED", "FAILED"):
                 return False
             if attempts >= max_attempts:
                 return False
@@ -351,7 +363,7 @@ class Storage:
             self._db.execute(
                 """
                 UPDATE processed_messages
-                SET status = 'CLAIMED', attempts = attempts + 1, updated_at = ?, leased_until = ?
+                SET status = 'CLAIMED', attempts = attempts + 1, updated_at = ?, leased_until = ?, next_retry_at = NULL
                 WHERE message_id = ?
                 """,
                 (now_str, lease_until, message_id),
@@ -388,13 +400,59 @@ class Storage:
                 (message_id, now_str, now_str),
             )
 
+    def mark_message_retry(
+        self,
+        message_id: str,
+        now: datetime,
+        next_retry_at: datetime,
+        *,
+        notify: bool = True,
+    ) -> None:
+        now_str = now.isoformat()
+        retry_str = next_retry_at.isoformat()
+        with self._db:
+            self._db.execute(
+                """
+                UPDATE processed_messages
+                SET status = 'RETRY', updated_at = ?, leased_until = NULL, next_retry_at = ?, notify = ?
+                WHERE message_id = ?
+                """,
+                (now_str, retry_str, 1 if notify else 0, message_id),
+            )
+
+    def get_retryable_messages(
+        self,
+        now: datetime,
+        max_attempts: int = 3,
+    ) -> list[tuple[str, bool]]:
+        now_str = now.isoformat()
+        rows = self._db.execute(
+            """
+            SELECT message_id, notify
+            FROM processed_messages
+            WHERE status = 'RETRY'
+              AND attempts < ?
+              AND (next_retry_at IS NULL OR next_retry_at <= ?)
+            ORDER BY updated_at ASC
+            """,
+            (max_attempts, now_str),
+        ).fetchall()
+        return [(row["message_id"], bool(row["notify"])) for row in rows]
+
+    def get_message_attempts(self, message_id: str) -> int:
+        row = self._db.execute(
+            "SELECT attempts FROM processed_messages WHERE message_id = ?",
+            (message_id,),
+        ).fetchone()
+        return int(row["attempts"]) if row is not None else 0
+
     def mark_message_failed(self, message_id: str, now: datetime) -> None:
         now_str = now.isoformat()
         with self._db:
             self._db.execute(
                 """
                 UPDATE processed_messages
-                SET status = 'FAILED', updated_at = ?, leased_until = NULL
+                SET status = 'FAILED', updated_at = ?, leased_until = NULL, next_retry_at = NULL
                 WHERE message_id = ?
                 """,
                 (now_str, message_id),
