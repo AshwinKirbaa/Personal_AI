@@ -176,7 +176,7 @@ async def test_show_details_button_is_ephemeral_authorized_and_persistent_after_
         channel_id=20,
         user_id=30,
         storage=store2,
-        analyzer=FakeAnalyzer(),
+        analyzer=FakeAnalyzer("unused"),
         transport=FakeTransport(),
     )
 
