@@ -163,6 +163,7 @@ class Supervisor:
                         envelope.thread_id,
                     ),
                     attachments=tuple(extracted),
+                    received_at=envelope.received_at,
                 )
 
                 stored = StoredEmail(
@@ -173,11 +174,20 @@ class Supervisor:
                     received_at=envelope.received_at,
                     category=analyzed.category,
                     importance=analyzed.importance,
+                    title=analyzed.title,
+                    objective=analyzed.objective,
+                    why_it_matters=analyzed.why_it_matters,
+                    key_points=analyzed.key_points,
                     summary=analyzed.summary,
                     relevant_content=analyzed.relevant_content,
                     gmail_url=analyzed.gmail_url,
                     deadline=analyzed.deadline,
+                    deadline_text=analyzed.deadline_text,
+                    deadline_evidence=analyzed.deadline_evidence,
                     required_action=analyzed.required_action,
+                    outcome=analyzed.outcome,
+                    risks_or_uncertainties=analyzed.risks_or_uncertainties,
+                    detail_points=analyzed.detail_points,
                     safety_warnings=analyzed.safety_warnings,
                     attachment_findings=analyzed.attachment_findings,
                 )

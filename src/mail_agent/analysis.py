@@ -273,3 +273,35 @@ def _detect_action(text: str) -> str | None:
     if "reply" in lowered:
         return "Reply to sender"
     return None
+
+
+def _sanitize_deadline(
+    deadline: datetime | None,
+    deadline_text: str | None,
+    deadline_evidence: str | None,
+    source_text: str,
+    received_at: datetime | None,
+) -> tuple[datetime | None, str | None]:
+    import re
+
+    if deadline is not None:
+        year_str = str(deadline.year)
+        if year_str not in source_text and (
+            received_at is None or deadline.year != received_at.year
+        ):
+            if deadline_text and not re.search(r"\b20\d{2}\b", deadline_text):
+                return None, f"{deadline_text.rstrip('.')} — year not stated."
+            return None, "Year not stated"
+    if deadline_text:
+        has_month_day = bool(
+            re.search(
+                r"\b(?:\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*|"
+                r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\s+\d{1,2})\b",
+                deadline_text,
+                re.IGNORECASE,
+            )
+        )
+        has_year = bool(re.search(r"\b20\d{2}\b", deadline_text))
+        if has_month_day and not has_year and "year not stated" not in deadline_text.lower():
+            return None, f"{deadline_text.rstrip('.')} — year not stated."
+    return deadline, deadline_text
