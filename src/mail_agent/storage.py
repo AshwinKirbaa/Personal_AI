@@ -96,6 +96,23 @@ class Storage:
             self._db.execute(
                 "ALTER TABLE processed_messages ADD COLUMN notify INTEGER NOT NULL DEFAULT 1"
             )
+        email_cols = {
+            row["name"]
+            for row in self._db.execute("PRAGMA table_info(emails)").fetchall()
+        }
+        for col_name, col_def in (
+            ("title", "TEXT"),
+            ("objective", "TEXT"),
+            ("why_it_matters", "TEXT"),
+            ("key_points_json", "TEXT"),
+            ("deadline_text", "TEXT"),
+            ("deadline_evidence", "TEXT"),
+            ("outcome", "TEXT"),
+            ("risks_json", "TEXT"),
+            ("detail_points_json", "TEXT"),
+        ):
+            if col_name not in email_cols:
+                self._db.execute(f"ALTER TABLE emails ADD COLUMN {col_name} {col_def}")
         self._db.commit()
 
     def get_sync_state(self) -> SyncState | None:
@@ -154,9 +171,18 @@ class Storage:
                     deadline,
                     required_action,
                     safety_warnings,
-                    attachment_findings
+                    attachment_findings,
+                    title,
+                    objective,
+                    why_it_matters,
+                    key_points_json,
+                    deadline_text,
+                    deadline_evidence,
+                    outcome,
+                    risks_json,
+                    detail_points_json
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     email.message_id,
@@ -173,6 +199,15 @@ class Storage:
                     email.required_action,
                     json.dumps(email.safety_warnings),
                     json.dumps(email.attachment_findings),
+                    email.title,
+                    email.objective,
+                    email.why_it_matters,
+                    json.dumps(email.key_points),
+                    email.deadline_text,
+                    email.deadline_evidence,
+                    email.outcome,
+                    json.dumps(email.risks_or_uncertainties),
+                    json.dumps(email.detail_points),
                 ),
             )
 
@@ -498,4 +533,13 @@ class Storage:
             attachment_findings=tuple(
                 json.loads(row["attachment_findings"])
             ),
+            title=row["title"] if "title" in row.keys() else None,
+            objective=row["objective"] if "objective" in row.keys() else None,
+            why_it_matters=row["why_it_matters"] if "why_it_matters" in row.keys() else None,
+            key_points=tuple(json.loads(row["key_points_json"])) if "key_points_json" in row.keys() and row["key_points_json"] else (),
+            deadline_text=row["deadline_text"] if "deadline_text" in row.keys() else None,
+            deadline_evidence=row["deadline_evidence"] if "deadline_evidence" in row.keys() else None,
+            outcome=row["outcome"] if "outcome" in row.keys() else None,
+            risks_or_uncertainties=tuple(json.loads(row["risks_json"])) if "risks_json" in row.keys() and row["risks_json"] else (),
+            detail_points=tuple(json.loads(row["detail_points_json"])) if "detail_points_json" in row.keys() and row["detail_points_json"] else (),
         )

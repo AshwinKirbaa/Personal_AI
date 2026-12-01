@@ -141,6 +141,16 @@ def clean_email_text(text: str) -> str:
             if is_tracking_or_boilerplate_url(stripped):
                 continue
 
+        # Strip inline tracking/encoded URLs embedded in text lines
+        stripped = re.sub(
+            r"https?://\S*(?:utm_|trk=|click\.|track\.|unsubscribe|mandrillapp|sendgrid|list-manage)\S*",
+            "",
+            stripped,
+            flags=re.IGNORECASE,
+        ).strip()
+        if not stripped:
+            continue
+
         # Filter out boilerplate / unsubscribe / legal lines
         if any(pat.search(stripped) for pat in _BOILERPLATE_LINE_PATTERNS):
             continue
