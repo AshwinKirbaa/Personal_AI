@@ -45,7 +45,10 @@ def test_register_startup_dry_run_resolves_paths_and_uses_user_logon(tmp_path: P
     assert result["ConfigPath"] == str(config.resolve())
     assert result["WorkingDirectory"] == str(config.resolve().parent)
     assert result["Arguments"] == f'-m mail_agent.cli --config "{config.resolve()}" run'
-    assert result["Trigger"] == "AtLogOn"
+    assert len(result["Triggers"]) == 2
+    assert result["Triggers"][0]["Type"] == "AtLogOn"
+    assert result["Triggers"][0]["User"]
+    assert result["Triggers"][1] == {"Type": "Once", "RepetitionInterval": "PT5M"}
     assert result["RunLevel"] == "Limited"
     assert result["StartWhenAvailable"] is True
     assert result["MultipleInstances"] == "IgnoreNew"
@@ -55,6 +58,14 @@ def test_register_startup_dry_run_resolves_paths_and_uses_user_logon(tmp_path: P
     assert result["AllowStartIfOnBatteries"] is True
     assert result["DontStopIfGoingOnBatteries"] is True
     assert result["ReplaceExisting"] is True
+
+
+def test_register_startup_script_configures_logon_and_watchdog_triggers() -> None:
+    script = (ROOT / "scripts" / "register_startup.ps1").read_text(encoding="utf-8")
+
+    assert "New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME" in script
+    assert "New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)" in script
+    assert "-Trigger $triggers" in script
 
 
 def test_unregister_startup_dry_run_targets_only_named_task() -> None:

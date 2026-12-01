@@ -20,7 +20,16 @@ if ($DryRun) {
         ConfigPath = $resolvedConfig
         WorkingDirectory = $workingDir
         Arguments = $arguments
-        Trigger = "AtLogOn"
+        Triggers = @(
+            [ordered]@{
+                Type = "AtLogOn"
+                User = $env:USERNAME
+            }
+            [ordered]@{
+                Type = "Once"
+                RepetitionInterval = "PT5M"
+            }
+        )
         RunLevel = "Limited"
         StartWhenAvailable = $true
         MultipleInstances = "IgnoreNew"
@@ -30,15 +39,18 @@ if ($DryRun) {
         AllowStartIfOnBatteries = $true
         DontStopIfGoingOnBatteries = $true
         ReplaceExisting = $true
-    } | ConvertTo-Json -Compress
+    } | ConvertTo-Json -Compress -Depth 4
     exit 0
 }
 
 $action = New-ScheduledTaskAction -Execute $resolvedExecutable -Argument $arguments -WorkingDirectory $workingDir
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
+$triggers = @(
+    (New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME),
+    (New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5))
+)
 $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Limited
 $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 
-Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $triggers -Principal $principal -Settings $settings -Force | Out-Null
 Write-Output "Registered $TaskName for the current user."
 
