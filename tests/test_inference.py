@@ -146,3 +146,59 @@ async def test_cancellation_kills_wrapper_child_process_tree(tmp_path: Path) -> 
     child_pid = int(pid_file.read_text())
     assert process_exists(child_pid) is False
 
+
+@pytest.mark.asyncio
+async def test_windows_popen_uses_create_new_process_group_and_create_no_window(
+    monkeypatch,
+) -> None:
+    import subprocess
+    from mail_agent import inference as inference_mod
+
+    captured: dict[str, object] = {}
+
+    class FakeProcess:
+        pid = 4242
+        returncode = 0
+
+        def communicate(self, input_bytes: bytes, timeout: float):
+            return (b'{"model":"stub","data":{"ok":true}}', b"")
+
+    def fake_popen(cmd, **kwargs):
+        captured["cmd"] = cmd
+        captured["kwargs"] = kwargs
+        return FakeProcess()
+
+    monkeypatch.setattr(inference_mod.os, "name", "nt")
+    monkeypatch.setattr(inference_mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(inference_mod.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
+    monkeypatch.setattr(inference_mod.subprocess, "CREATE_NO_WINDOW", 0x08000000, raising=False)
+
+    runner = InferenceRunner(("python", "-m", "mail_agent.llama_worker"))
+    res = await runner.run(InferenceRequest(task="summarize", content="hello"))
+
+    assert res.model == "stub"
+    assert res.data == {"ok": True}
+    flags = captured["kwargs"]["creationflags"]
+    assert flags & 0x200
+    assert flags & 0x08000000
+    assert captured["kwargs"]["start_new_session"] is False
+    assert captured["kwargs"].get("shell", False) is False
+
+
+@pytest.mark.asyncio
+async def test_inference_receives_json_over_stdin_and_returns_json_over_stdout(
+    tmp_path: Path,
+) -> None:
+    worker = script(
+        tmp_path,
+        "echo_json_worker.py",
+        "import json, sys\n"
+        "req = json.loads(sys.stdin.read())\n"
+        "print(json.dumps({'model': 'echo-model', 'data': {'task': req['task'], 'content': req['content']}}))\n",
+    )
+    runner = InferenceRunner((sys.executable, str(worker)))
+    res = await runner.run(InferenceRequest(task="classify", content="test-payload"))
+
+    assert res.model == "echo-model"
+    assert res.data == {"task": "classify", "content": "test-payload"}
+
