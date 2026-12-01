@@ -357,9 +357,10 @@ def test_attachments_metadata_without_exposing_data() -> None:
         attachment_findings=("resume.pdf: Application resume",),
     )
     payload = render_alert(email)
-    combined = "\n".join(payload.chunks)
-    assert "resume.pdf: Application resume" in combined
-    assert "attachment_id" not in combined
+    from mail_agent.discord_bot import render_details
+    details = "\n".join(render_details(email))
+    assert "resume.pdf: Application resume" in details
+    assert "attachment_id" not in details
 
 
 def test_discord_length_limits_and_multipart_labeling() -> None:
@@ -377,7 +378,71 @@ def test_discord_length_limits_and_multipart_labeling() -> None:
         gmail_url="https://mail.google.com/mail/u/0/#all/t-huge",
     )
     payload = render_alert(email, max_chunk_chars=1000)
-    assert len(payload.chunks) > 1
-    for chunk in payload.chunks:
-        assert len(chunk) <= 1000
-    assert "Part 1 of" in payload.chunks[0]
+    assert len(payload.chunks) == 1
+    assert "Part 1 of" not in payload.chunks[0]
+    assert payload.embed is not None
+    assert payload.embed.total_chars() <= 6000
+    assert all(len(val) <= 1024 for _, val, _ in payload.embed.fields)
+
+
+def test_old_database_migrates_without_data_loss_or_reposting(tmp_path: Path) -> None:
+    import sqlite3
+
+    db_path = tmp_path / "legacy.sqlite3"
+    conn = sqlite3.connect(db_path)
+    conn.executescript(
+        """
+        CREATE TABLE emails (
+            message_id TEXT PRIMARY KEY,
+            thread_id TEXT NOT NULL,
+            sender TEXT NOT NULL,
+            subject TEXT NOT NULL,
+            received_at TEXT NOT NULL,
+            category TEXT NOT NULL,
+            importance TEXT NOT NULL,
+            summary TEXT NOT NULL,
+            relevant_content TEXT NOT NULL,
+            gmail_url TEXT NOT NULL,
+            deadline TEXT,
+            required_action TEXT,
+            safety_warnings TEXT NOT NULL,
+            attachment_findings TEXT NOT NULL
+        );
+        CREATE VIRTUAL TABLE email_fts USING fts5(message_id UNINDEXED, content);
+        CREATE TABLE sync_state (singleton INTEGER PRIMARY KEY, cursor TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE processed_messages (
+            message_id TEXT PRIMARY KEY, status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+            first_seen_at TEXT NOT NULL, updated_at TEXT NOT NULL, leased_until TEXT
+        );
+        CREATE TABLE pending_alerts (
+            message_id TEXT PRIMARY KEY, available_at TEXT NOT NULL, leased_until TEXT, attempts INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO emails VALUES ('legacy-1', 't-1', 'a@b.com', 'Legacy', '2026-11-01T10:00:00+00:00', 'personal', 'medium', 'Legacy summary', 'Legacy body', 'https://mail.google.com/mail/u/0/#all/t-1', NULL, NULL, '[]', '[]');
+        INSERT INTO processed_messages VALUES ('legacy-1', 'DELIVERED', 1, '2026-11-01T10:00:00+00:00', '2026-11-01T10:00:00+00:00', NULL);
+        """
+    )
+    conn.commit()
+    conn.close()
+
+    migrated = Storage.open(db_path)
+    migrated.initialize()
+    loaded = migrated.get_email("legacy-1")
+    assert loaded is not None
+    assert loaded.summary == "Legacy summary"
+    assert migrated.is_message_delivered("legacy-1") is True
+    assert migrated.pending_alert_count() == 0
+
+
+def test_ambiguous_deadline_never_invents_year_2023_or_2024() -> None:
+    from mail_agent.analysis import _sanitize_deadline
+
+    invented = datetime(2023, 12, 12, 18, 0, tzinfo=UTC)
+    dt, text = _sanitize_deadline(
+        invented,
+        "12 December",
+        "Submit by 12 December",
+        "Please submit by 12 December.",
+        NOW,
+    )
+    assert dt is None
+    assert text == "12 December — year not stated."

@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
@@ -112,24 +113,80 @@ async def test_unauthorized_context_discloses_nothing_and_does_no_work(
 def test_render_alert_contains_relevant_content_and_safe_gmail_button() -> None:
     payload = render_alert(stored())
 
-    combined = "\n".join(payload.chunks)
-    assert "Interview invitation" in combined
-    assert "Choose a slot" in combined
-    assert "offer.pdf: Interview at 10 AM" in combined
-    assert "sender domain is unusual" in combined
-    assert "482913" not in combined
-    assert payload.button_label == "Open original in Gmail"
+    assert payload.embed is not None
+    assert "Interview invitation" in payload.embed.title
+    field_map = {name: val for name, val, _ in payload.embed.fields}
+    assert "Choose a slot" in field_map["✅ WHAT YOU NEED TO DO"]
+    assert "sender domain is unusual" in field_map["⚠️ RISKS / UNCERTAINTIES"]
+    assert "482913" not in payload.embed.description
+    assert "482913" not in "\n".join(field_map.values())
+    assert payload.button_label == "Open in Gmail"
     assert payload.button_url == "https://mail.google.com/mail/u/0/#all/t1"
+    assert payload.details_button_label == "Show details"
+    assert payload.details_custom_id == "mail_details:m1"
 
 
 def test_long_alert_chunks_preserve_action_deadline_and_warning() -> None:
     payload = render_alert(stored("x" * 5000), max_chunk_chars=500)
 
-    assert len(payload.chunks) > 1
-    assert all("Choose a slot" in chunk for chunk in payload.chunks)
-    assert all("2026-11-30" in chunk for chunk in payload.chunks)
-    assert all("sender domain is unusual" in chunk for chunk in payload.chunks)
-    assert all(len(chunk) <= 500 for chunk in payload.chunks)
+    assert len(payload.chunks) == 1
+    assert payload.embed is not None
+    assert payload.embed.total_chars() <= 6000
+    assert len(payload.embed.title) <= 256
+    assert len(payload.embed.description) <= 4096
+    assert len(payload.embed.fields) <= 25
+    assert all(len(val) <= 1024 for _, val, _ in payload.embed.fields)
+    field_map = {name: val for name, val, _ in payload.embed.fields}
+    assert "Choose a slot" in field_map["✅ WHAT YOU NEED TO DO"]
+    assert "30 November 2026" in field_map["⏰ DEADLINE"]
+    assert "sender domain is unusual" in field_map["⚠️ RISKS / UNCERTAINTIES"]
+
+
+@pytest.mark.asyncio
+async def test_show_details_button_is_ephemeral_authorized_and_persistent_after_restart(
+    tmp_path: Path,
+) -> None:
+    db_path = tmp_path / "agent.sqlite3"
+    store1 = Storage.open(db_path)
+    store1.initialize()
+    email = StoredEmail(
+        message_id="m-persist",
+        thread_id="t-persist",
+        sender="hr@example.com",
+        subject="Offer details",
+        received_at=NOW,
+        category=MailCategory.INTERVIEW,
+        importance=Importance.HIGH,
+        title="Offer details",
+        objective="Review your offer.",
+        summary="Offer details",
+        relevant_content="Secret OTP 999888 should be masked.",
+        detail_points=("Base salary details", "Secret OTP 999888"),
+        gmail_url="https://mail.google.com/mail/u/0/#all/t-persist",
+    )
+    store1.save_processed_email(email, "c1", alert_required=False)
+
+    # Simulate restart with a brand new Storage + DiscordAgent instance
+    store2 = Storage.open(db_path)
+    store2.initialize()
+    agent = DiscordAgent(
+        guild_id=10,
+        channel_id=20,
+        user_id=30,
+        storage=store2,
+        analyzer=FakeAnalyzer(),
+        transport=FakeTransport(),
+    )
+
+    # Unauthorized user gets None (transport sends "Not authorized.")
+    assert await agent.handle_details(10, 20, 999, "mail_details:m-persist") is None
+
+    # Authorized user gets masked details from SQLite
+    details = await agent.handle_details(10, 20, 30, "mail_details:m-persist")
+    assert details is not None
+    joined = "\n".join(details)
+    assert "Base salary details" in joined
+    assert "999888" not in joined
 
 
 @pytest.mark.asyncio
