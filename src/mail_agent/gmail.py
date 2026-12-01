@@ -1,5 +1,6 @@
 import base64
 import json
+import logging
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -56,6 +57,7 @@ def configure_oauth_logging() -> None:
 
 GMAIL_READONLY_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
 _CREDENTIAL_KEY = "gmail-oauth-credentials"
+logger = logging.getLogger("mail_agent.gmail")
 
 
 class HistoryExpired(RuntimeError):
@@ -86,18 +88,52 @@ class GmailClient:
         client_secret_path: Path,
         secret_store: SecretStore,
         *,
+        allow_interactive: bool = True,
+        credentials_loader: Callable[[dict[str, Any], list[str]], Any] | None = None,
+        request_factory: Callable[[], Any] | None = None,
         flow_factory: Callable[[str, list[str]], Any] | None = None,
         transport_factory: Callable[[Any], GmailTransport] | None = None,
     ) -> "GmailClient":
         credentials = None
         stored = secret_store.get(_CREDENTIAL_KEY)
         if stored:
-            from google.oauth2.credentials import Credentials
+            if credentials_loader is None:
+                from google.oauth2.credentials import Credentials
 
-            credentials = Credentials.from_authorized_user_info(
+                credentials_loader = Credentials.from_authorized_user_info
+            credentials = credentials_loader(
                 json.loads(stored), [GMAIL_READONLY_SCOPE]
             )
+        if credentials is not None and not credentials.valid:
+            if getattr(credentials, "expired", False) and getattr(
+                credentials, "refresh_token", None
+            ):
+                try:
+                    if request_factory is None:
+                        from google.auth.transport.requests import Request
+
+                        request_factory = Request
+                    credentials.refresh(request_factory())
+                    secret_store.set(_CREDENTIAL_KEY, credentials.to_json())
+                except Exception as exc:
+                    if not allow_interactive:
+                        logger.error(
+                            "Gmail OAuth token refresh failed (%s). Run: uv run mail-agent --config agent.env setup",
+                            type(exc).__name__,
+                        )
+                        raise PermissionError(
+                            "Gmail authorization expired or could not be refreshed. "
+                            "Run: uv run mail-agent --config agent.env setup"
+                        ) from exc
+                    credentials = None
         if credentials is None or not credentials.valid:
+            if not allow_interactive:
+                logger.error(
+                    "Gmail authorization required in non-interactive mode. Run: uv run mail-agent --config agent.env setup"
+                )
+                raise PermissionError(
+                    "Gmail authorization required. Run: uv run mail-agent --config agent.env setup"
+                )
             configure_oauth_logging()
             if flow_factory is None:
                 from google_auth_oauthlib.flow import InstalledAppFlow

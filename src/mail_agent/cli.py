@@ -198,7 +198,9 @@ def run_supervisor(
 def _build_supervisor(settings: Settings, secrets: SecretStore) -> Supervisor:
     storage = Storage.open(settings.database_path)
     storage.initialize()
-    gmail = GmailClient.authorize(settings.gmail_client_secret_path, secrets)
+    gmail = GmailClient.authorize(
+        settings.gmail_client_secret_path, secrets, allow_interactive=False
+    )
     model = InferenceRunner(tuple(shlex.split(settings.model_command, posix=False)))
     analyzer = EmailAnalyzer(model)
     token = secrets.get(settings.discord_token_key)
@@ -234,7 +236,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 getpass.getpass("Discord bot token: "),
             )
         validate_setup(settings, secrets)
-        GmailClient.authorize(settings.gmail_client_secret_path, secrets)
+        GmailClient.authorize(
+            settings.gmail_client_secret_path, secrets, allow_interactive=True
+        )
         print("Setup complete. Gmail access is read-only.")
         return 0
     if args.command == "health":

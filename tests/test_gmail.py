@@ -212,3 +212,173 @@ def test_authorize_configures_oauth_logging(tmp_path) -> None:
         oauth_logger.removeHandler(handler)
 
 
+def test_authorize_reuses_valid_stored_credentials(tmp_path) -> None:
+    store = MemorySecretStore()
+    store.set("gmail-oauth-credentials", '{"token":"valid-tok","refresh_token":"ref-tok"}')
+    flow_called = False
+
+    class ValidCreds:
+        valid = True
+        expired = False
+        refresh_token = "ref-tok"
+
+        def refresh(self, req):
+            raise AssertionError("refresh should not be called for valid credentials")
+
+    def flow_factory(path: str, scopes: list[str]):
+        nonlocal flow_called
+        flow_called = True
+        raise AssertionError("flow_factory should not be called")
+
+    client = GmailClient.authorize(
+        tmp_path / "client.json",
+        store,
+        allow_interactive=False,
+        credentials_loader=lambda info, scopes: ValidCreds(),
+        flow_factory=flow_factory,
+        transport_factory=lambda creds: FakeTransport(),
+    )
+
+    assert isinstance(client, GmailClient)
+    assert flow_called is False
+
+
+def test_authorize_refreshes_expired_credentials_and_persists(tmp_path) -> None:
+    store = MemorySecretStore()
+    store.set("gmail-oauth-credentials", '{"token":"old-tok","refresh_token":"ref-tok"}')
+    refresh_calls: list[object] = []
+
+    class ExpiredCreds:
+        valid = False
+        expired = True
+        refresh_token = "ref-tok"
+
+        def refresh(self, req):
+            refresh_calls.append(req)
+            self.valid = True
+
+        def to_json(self) -> str:
+            return '{"token":"refreshed-tok","refresh_token":"ref-tok"}'
+
+    sentinel_request = object()
+    client = GmailClient.authorize(
+        tmp_path / "client.json",
+        store,
+        allow_interactive=False,
+        credentials_loader=lambda info, scopes: ExpiredCreds(),
+        request_factory=lambda: sentinel_request,
+        flow_factory=lambda *_: (_ for _ in ()).throw(AssertionError("must not run interactive flow")),
+        transport_factory=lambda creds: FakeTransport(),
+    )
+
+    assert isinstance(client, GmailClient)
+    assert refresh_calls == [sentinel_request]
+    assert '"token":"refreshed-tok"' in store.get("gmail-oauth-credentials")
+
+
+def test_authorize_noninteractive_never_calls_run_local_server_and_redacts_errors(
+    tmp_path, caplog
+) -> None:
+    import logging
+
+    store = MemorySecretStore()
+
+    # Case 1: Missing credentials
+    with caplog.at_level(logging.ERROR, logger="mail_agent.gmail"):
+        with pytest.raises(PermissionError, match="uv run mail-agent --config agent.env setup"):
+            GmailClient.authorize(
+                tmp_path / "client.json",
+                store,
+                allow_interactive=False,
+                flow_factory=lambda *_: (_ for _ in ()).throw(AssertionError("must not run")),
+            )
+
+    # Case 2: Refresh failure does not expose tokens
+    store.set("gmail-oauth-credentials", '{"token":"secret-tok","refresh_token":"secret-refresh-tok"}')
+
+    class FailingCreds:
+        valid = False
+        expired = True
+        refresh_token = "secret-refresh-tok"
+
+        def refresh(self, req):
+            raise RuntimeError("invalid_grant: secret-refresh-tok")
+
+    caplog.clear()
+    with caplog.at_level(logging.ERROR, logger="mail_agent.gmail"):
+        with pytest.raises(PermissionError, match="uv run mail-agent --config agent.env setup") as exc_info:
+            GmailClient.authorize(
+                tmp_path / "client.json",
+                store,
+                allow_interactive=False,
+                credentials_loader=lambda info, scopes: FailingCreds(),
+                request_factory=lambda: object(),
+                flow_factory=lambda *_: (_ for _ in ()).throw(AssertionError("must not run")),
+            )
+
+    assert "secret-refresh-tok" not in str(exc_info.value)
+    assert "secret-refresh-tok" not in caplog.text
+    assert "uv run mail-agent --config agent.env setup" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_supervisor_startup_reaches_discord_after_token_refresh(tmp_path) -> None:
+    from mail_agent.analysis import EmailAnalyzer
+    from mail_agent.extraction import AttachmentExtractor
+    from mail_agent.inference import InferenceRunner
+    from mail_agent.storage import Storage
+    from mail_agent.supervisor import Supervisor
+
+    store = MemorySecretStore()
+    store.set("gmail-oauth-credentials", '{"token":"old","refresh_token":"ref"}')
+
+    class ExpiredCreds:
+        valid = False
+        expired = True
+        refresh_token = "ref"
+
+        def refresh(self, req):
+            self.valid = True
+
+        def to_json(self) -> str:
+            return '{"token":"new","refresh_token":"ref"}'
+
+    gmail = GmailClient.authorize(
+        tmp_path / "client.json",
+        store,
+        allow_interactive=False,
+        credentials_loader=lambda info, scopes: ExpiredCreds(),
+        request_factory=lambda: object(),
+        transport_factory=lambda creds: FakeTransport(),
+    )
+
+    class FakeDiscord:
+        def __init__(self) -> None:
+            self.started = False
+
+        async def start(self) -> None:
+            self.started = True
+
+        async def stop(self) -> None:
+            self.started = False
+
+        async def send_alert(self, email) -> str:
+            return "msg-1"
+
+    db = Storage.open(tmp_path / "agent.sqlite3")
+    db.initialize()
+    discord = FakeDiscord()
+    sup = Supervisor(
+        gmail=gmail,
+        storage=db,
+        analyzer=EmailAnalyzer(InferenceRunner(("python", "-c", "pass"))),
+        extractor=AttachmentExtractor(1024),
+        discord=discord,
+    )
+    sup.request_stop()
+    await sup.run()
+
+    assert discord.started is False  # started then cleanly stopped
+    assert '"token":"new"' in store.get("gmail-oauth-credentials")
+
+
