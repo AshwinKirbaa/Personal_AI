@@ -26,6 +26,7 @@ def configure_oauth_logging() -> None:
                     "[REDACTED_OAUTH_URL]",
                     text,
                 )
+                text = re.sub(r"(?i)(code)=[\w\-.~%/]+", r"\1=[REDACTED]", text)
                 text = re.sub(r"(?i)(state)=[\w\-.~%]+", r"\1=[REDACTED]", text)
                 text = re.sub(r"(?i)(code_challenge)=[\w\-.~%]+", r"\1=[REDACTED]", text)
                 text = re.sub(r"(?i)(client_id)=[\w\-.~%@]+", r"\1=[REDACTED]", text)

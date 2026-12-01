@@ -41,6 +41,7 @@ def redact_sensitive_oauth_text(text: str) -> str:
         text,
     )
     # Redact query parameters or sensitive fragments containing OAuth parameters
+    text = re.sub(r"(?i)(code)=[\w\-.~%/]+", r"\1=[REDACTED]", text)
     text = re.sub(r"(?i)(state)=[\w\-.~%]+", r"\1=[REDACTED]", text)
     text = re.sub(r"(?i)(code_challenge)=[\w\-.~%]+", r"\1=[REDACTED]", text)
     text = re.sub(r"(?i)(client_id)=[\w\-.~%@]+", r"\1=[REDACTED]", text)

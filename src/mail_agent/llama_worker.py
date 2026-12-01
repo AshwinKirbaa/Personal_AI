@@ -31,7 +31,7 @@ class LlamaWorkerConfig:
     threads: int = 8
     context_size: int = 4096
     max_tokens: int = 512
-    startup_timeout_seconds: float = 45
+    startup_timeout_seconds: float = 90.0
     request_timeout_seconds: float = 120
     child_pid_file: Path | None = None
 
@@ -335,6 +335,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--context-size", type=int, default=4096)
     parser.add_argument("--max-tokens", type=int, default=512)
+    parser.add_argument(
+        "--startup-timeout-seconds",
+        type=float,
+        default=float(os.environ.get("MAIL_AGENT_LLAMA_STARTUP_TIMEOUT_SECONDS", "90")),
+    )
     parser.add_argument("--child-pid-file", type=Path, default=None)
     return parser
 
@@ -350,6 +355,7 @@ def main(argv: list[str] | None = None) -> int:
             threads=args.threads,
             context_size=args.context_size,
             max_tokens=args.max_tokens,
+            startup_timeout_seconds=args.startup_timeout_seconds,
             child_pid_file=args.child_pid_file,
         ),
     )

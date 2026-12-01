@@ -198,5 +198,31 @@ def test_oauth_log_redaction_and_third_party_logger_configuration(tmp_path: Path
     assert "[REDACTED" in content
 
 
+def test_oauth_callback_log_line_redacts_code_and_params(tmp_path: Path) -> None:
+    import logging
+    from mail_agent.cli import configure_logging
+
+    log_file = tmp_path / "callback-mail-agent.log"
+    configure_logging(log_file)
+
+    callback_line = (
+        '127.0.0.1 - - [01/Dec/2026 14:20:00] "GET '
+        "/?state=kplH2xTaFARcxhjEKwwj66I23SGXMC"
+        "&code=4/0AfrIepB9xYzSecretAuthCode12345"
+        "&scope=https://www.googleapis.com/auth/gmail.readonly "
+        'HTTP/1.1" 200 -'
+    )
+    logging.getLogger("google_auth_oauthlib.flow").info(callback_line)
+
+    for h in logging.getLogger().handlers:
+        h.flush()
+
+    content = log_file.read_text(encoding="utf-8")
+    assert "4/0AfrIepB9xYzSecretAuthCode12345" not in content
+    assert "kplH2xTaFARcxhjEKwwj66I23SGXMC" not in content
+    assert "code=[REDACTED]" in content
+    assert "state=[REDACTED]" in content
+
+
 
 
