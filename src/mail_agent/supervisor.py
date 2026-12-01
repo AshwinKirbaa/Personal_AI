@@ -156,16 +156,17 @@ class Supervisor:
                             self._extractor.extract(meta, BytesIO())
                         )
 
-                analyzed = await self._analyzer.analyze(
-                    parsed,
-                    thread_id=envelope.thread_id,
-                    gmail_url=gmail_url(
+                analyze_kwargs: dict[str, object] = {
+                    "thread_id": envelope.thread_id,
+                    "gmail_url": gmail_url(
                         envelope.message_id,
                         envelope.thread_id,
                     ),
-                    attachments=tuple(extracted),
-                    received_at=envelope.received_at,
-                )
+                    "attachments": tuple(extracted),
+                }
+                if "received_at" in inspect.signature(self._analyzer.analyze).parameters:
+                    analyze_kwargs["received_at"] = envelope.received_at
+                analyzed = await self._analyzer.analyze(parsed, **analyze_kwargs)
 
                 stored = StoredEmail(
                     message_id=envelope.message_id,

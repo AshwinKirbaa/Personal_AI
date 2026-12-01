@@ -146,6 +146,8 @@ def test_long_alert_chunks_preserve_action_deadline_and_warning() -> None:
 async def test_show_details_button_is_ephemeral_authorized_and_persistent_after_restart(
     tmp_path: Path,
 ) -> None:
+    from mail_agent.storage import Storage
+
     db_path = tmp_path / "agent.sqlite3"
     store1 = Storage.open(db_path)
     store1.initialize()
