@@ -123,7 +123,10 @@ async def test_initial_backfill_uses_utc_day_query_and_paginates() -> None:
     messages = [message async for message in client.initial_backfill(since)]
 
     assert [message.message_id for message in messages] == ["m1", "m2"]
-    assert transport.queries == [("after:2026/10/28", None), ("after:2026/10/28", "next")]
+    assert transport.queries == [
+        ("in:inbox -in:spam -in:trash after:2026/10/28", None),
+        ("in:inbox -in:spam -in:trash after:2026/10/28", "next"),
+    ]
     assert messages[0].attachments[0].attachment_id == "att-1"
 
 
