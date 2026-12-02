@@ -68,23 +68,20 @@ async def test_semantic_regression_fixtures_and_quality_assertions() -> None:
 
     # 1. LinkedIn accepted invitation -> personal, not internship, no action required
     li_runner = FakeRunner(
-        InferenceResult(
-            model="qwen3",
-            data={
-                "category": "personal",
-                "importance": "low",
-                "title": "LinkedIn connection accepted",
-                "objective": "Inform you that Priya accepted your LinkedIn connection invitation.",
-                "why_it_matters": "Your professional network on LinkedIn has grown.",
-                "key_points": ["Priya accepted your invitation to connect"],
-                "summary": "Priya accepted your invitation.",
-                "relevant_content": "Priya accepted your invitation.",
-                "deadline": None,
-                "required_action": None,
-                "safety_warnings": [],
-                "should_notify": False,
-            },
-        )
+        {
+            "category": "personal",
+            "importance": "low",
+            "title": "LinkedIn connection accepted",
+            "objective": "Inform you that Priya accepted your LinkedIn connection invitation.",
+            "why_it_matters": "Your professional network on LinkedIn has grown.",
+            "key_points": ["Priya accepted your invitation to connect"],
+            "summary": "Priya accepted your invitation.",
+            "relevant_content": "Priya accepted your invitation.",
+            "deadline": None,
+            "required_action": None,
+            "safety_warnings": [],
+            "should_notify": False,
+        }
     )
     li_res = await EmailAnalyzer(li_runner).analyze(
         parsed("Priya accepted your invitation", "Priya accepted your LinkedIn invitation."),
@@ -141,23 +138,20 @@ async def test_semantic_regression_fixtures_and_quality_assertions() -> None:
 
     # 8. Hybrid mode routes actionable mail to cloud_runner with masked text only
     cloud_runner = FakeRunner(
-        InferenceResult(
-            model="gpt-4o-mini",
-            data={
-                "category": "security",
-                "importance": "critical",
-                "title": "New sign-in detected",
-                "objective": "Verify a recent sign-in on your account.",
-                "why_it_matters": "Unrecognized sign-in could indicate unauthorized access.",
-                "key_points": ["Sign-in from new device"],
-                "summary": "New sign-in.",
-                "relevant_content": "Sign-in.",
-                "deadline": None,
-                "required_action": "Review account activity",
-                "safety_warnings": [],
-                "should_notify": True,
-            },
-        )
+        {
+            "category": "security",
+            "importance": "critical",
+            "title": "New sign-in detected",
+            "objective": "Verify a recent sign-in on your account.",
+            "why_it_matters": "Unrecognized sign-in could indicate unauthorized access.",
+            "key_points": ["Sign-in from new device"],
+            "summary": "New sign-in.",
+            "relevant_content": "Sign-in.",
+            "deadline": None,
+            "required_action": "Review account activity",
+            "safety_warnings": [],
+            "should_notify": True,
+        }
     )
     local_runner = FakeRunner()
     hybrid = EmailAnalyzer(local_runner, analysis_mode="hybrid", cloud_runner=cloud_runner)

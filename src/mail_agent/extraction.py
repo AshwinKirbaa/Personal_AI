@@ -142,10 +142,12 @@ def clean_email_text(text: str) -> str:
                 cleaned_lines.append("")
             continue
 
-        # Filter out standalone URLs and strip inline URLs
-        if stripped.startswith("http://") or stripped.startswith("https://"):
+        # Filter out standalone non-IP URLs and strip inline non-IP URLs
+        _ip_url = re.match(r"https?://\d+\.\d+\.\d+\.\d+", stripped)
+        if (stripped.startswith("http://") or stripped.startswith("https://")) and not _ip_url:
             continue
-        stripped = re.sub(r"https?://\S+", "", stripped).strip()
+        if not re.search(r"https?://\d+\.\d+\.\d+\.\d+", stripped):
+            stripped = re.sub(r"https?://\S+", "", stripped).strip()
         if not stripped:
             continue
 
