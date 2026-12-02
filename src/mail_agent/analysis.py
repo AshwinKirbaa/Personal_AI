@@ -54,13 +54,20 @@ def decide_notification(
     deadline: datetime | None,
     required_action: str | None,
     uncertain: bool,
+    notify_categories: tuple[str, ...] | None = None,
 ) -> bool:
-    if deadline is not None or required_action:
+    if category in {MailCategory.SECURITY, MailCategory.SUSPICIOUS, MailCategory.INTERVIEW}:
         return True
-    if category is MailCategory.SUSPICIOUS:
+    if deadline is not None:
         return True
-    if category in {MailCategory.PROMOTION, MailCategory.SPAM} and importance is Importance.LOW:
+    if category in {MailCategory.PROMOTION, MailCategory.SPAM}:
         return False
+    if category is MailCategory.PERSONAL and (required_action or importance in {Importance.MEDIUM, Importance.HIGH, Importance.CRITICAL}):
+        return True
+    if notify_categories is not None and category.value not in notify_categories:
+        return False
+    if required_action:
+        return True
     return importance in {Importance.MEDIUM, Importance.HIGH, Importance.CRITICAL} or uncertain
 
 
@@ -71,10 +78,16 @@ class EmailAnalyzer:
         *,
         max_answer_evidence: int = 5,
         max_answer_chars: int = 20_000,
+        analysis_mode: str = "local",
+        cloud_runner: InferenceRunner | None = None,
+        notify_categories: tuple[str, ...] | None = None,
     ) -> None:
         self._runner = runner
         self._max_answer_evidence = max_answer_evidence
         self._max_answer_chars = max_answer_chars
+        self._analysis_mode = analysis_mode
+        self._cloud_runner = cloud_runner
+        self._notify_categories = notify_categories
 
     async def analyze(
         self,
@@ -85,45 +98,63 @@ class EmailAnalyzer:
         attachments: tuple[ExtractedAttachment, ...] = (),
         received_at: datetime | None = None,
     ) -> AnalyzedEmail:
-        category = _classify(message)
+        category_hint = _classify(message)
         signals = detect_signals(message)
         findings = tuple(
             f"{item.meta.filename}: {item.text or item.disposition.value}"
             for item in attachments
         )
-        uncertain = category is MailCategory.UNKNOWN
-        if uncertain:
-            response = await self._runner.run(
-                InferenceRequest(
-                    task="classify_and_summarize_email",
-                    content=json.dumps(
-                        {
-                            "received_at": received_at.isoformat() if received_at else None,
-                            "subject": message.subject,
-                            "sender": message.sender,
-                            "body": message.text,
-                            "attachment_findings": findings,
-                            "safety_reasons": signals.reasons,
-                        },
-                        ensure_ascii=False,
-                    ),
+        deadline_candidates = extract_deadline_candidates(
+            f"{message.subject}\n{message.text}", received_at=received_at
+        )
+        uncertain = category_hint is MailCategory.UNKNOWN
+
+        use_cloud = (
+            self._cloud_runner is not None
+            and (
+                self._analysis_mode == "cloud"
+                or (
+                    self._analysis_mode == "hybrid"
+                    and category_hint not in {MailCategory.PROMOTION, MailCategory.SPAM}
                 )
             )
-            decision = _Decision.model_validate(response.data)
-        else:
-            importance = _importance(category, message.text)
-            warnings = signals.reasons if category is MailCategory.SUSPICIOUS else ()
+        )
+        active_runner = self._cloud_runner if use_cloud else self._runner
+
+        # Never send raw HTML or attachments to cloud; send only cleaned, bounded, masked text
+        cleaned_body = mask_sensitive(message.text[:8000])
+        payload_data: dict[str, Any] = {
+            "received_at": received_at.isoformat() if received_at else None,
+            "subject": mask_sensitive(message.subject),
+            "sender": mask_sensitive(message.sender),
+            "category_hint": category_hint.value,
+            "deadline_candidates": deadline_candidates,
+            "body": cleaned_body,
+            "safety_reasons": signals.reasons,
+        }
+        if not use_cloud:
+            payload_data["attachment_findings"] = findings
+
+        response = await active_runner.run(
+            InferenceRequest(
+                task="classify_and_summarize_email",
+                content=json.dumps(payload_data, ensure_ascii=False),
+            )
+        )
+        if not response.data:
+            importance = _importance(category_hint, message.text)
+            warnings = signals.reasons if category_hint is MailCategory.SUSPICIOUS else ()
             cleaned_lines = [
                 line.strip(" -*\u2022\t")
                 for line in message.text.splitlines()
                 if line.strip(" -*\u2022\t")
             ]
             decision = _Decision(
-                category=category,
+                category=category_hint,
                 importance=importance,
                 title=(message.subject or "Email without a subject").splitlines()[0][:256],
                 objective=message.subject or "Review this email.",
-                why_it_matters=f"{category.value.capitalize()} message from {message.sender}.",
+                why_it_matters=f"{category_hint.value.capitalize()} message from {message.sender}.",
                 key_points=tuple(cleaned_lines[:5]),
                 summary=message.subject or "Email without a subject",
                 relevant_content=message.text.strip() or message.subject or "No text content",
@@ -131,6 +162,8 @@ class EmailAnalyzer:
                 detail_points=tuple(cleaned_lines[5:15]),
                 safety_warnings=warnings,
             )
+        else:
+            decision = _Decision.model_validate(response.data)
 
         effective_deadline, deadline_text = _sanitize_deadline(
             decision.normalized_deadline or decision.deadline,
@@ -148,6 +181,7 @@ class EmailAnalyzer:
                 effective_deadline,
                 decision.required_action,
                 uncertain,
+                notify_categories=self._notify_categories,
             )
         )
         return AnalyzedEmail(
@@ -205,8 +239,42 @@ class EmailAnalyzer:
         )
 
 
+def extract_deadline_candidates(
+    text: str, received_at: datetime | None = None
+) -> list[dict[str, str | None]]:
+    import re
+
+    candidates: list[dict[str, str | None]] = []
+    explicit_pattern = re.compile(
+        r"(?:\b(?:last date(?:\s+of\s+registration)?\s+is|deadline(?:\s+is)?|due\s+by|submit\s+by)\s+)?"
+        r"(\d{1,2}(?:st|nd|rd|th)?\s+"
+        r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|"
+        r"Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+        r"(?:\s+\d{4})?"
+        r"(?:[,\s|]+\d{1,2}:\d{2}\s*(?:AM|PM)(?:\s*(?:IST|UTC|GMT|PST|EST|PDT|EDT))?)?)",
+        re.IGNORECASE,
+    )
+    for m in explicit_pattern.finditer(text):
+        candidates.append({"kind": "explicit", "phrase": m.group(1).strip()})
+
+    relative_pattern = re.compile(
+        r"\b(within\s+\d+\s+(?:days?|hours?|weeks?)|\d+\s+(?:days?|hours?|weeks?)\s+left)\b",
+        re.IGNORECASE,
+    )
+    for m in relative_pattern.finditer(text):
+        candidates.append({"kind": "relative", "phrase": m.group(1).strip()})
+
+    return candidates
+
+
 def _classify(message: ParsedMessage) -> MailCategory:
     text = f"{message.subject}\n{message.text}".lower()
+    if "accepted your invitation" in text or "accepted your linkedin invitation" in text:
+        return MailCategory.PERSONAL
+    if "top openings" in text or "recommended jobs" in text or "naukri" in text:
+        if "quiz" in text:
+            return MailCategory.PROMOTION
+        return MailCategory.INTERNSHIP
     signals = detect_signals(message)
     if signals.has_ip_address_link and signals.has_urgent_language:
         return MailCategory.SUSPICIOUS

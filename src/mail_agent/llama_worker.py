@@ -31,7 +31,7 @@ class LlamaWorkerConfig:
     model: Path
     threads: int = 8
     context_size: int = 4096
-    max_tokens: int = 512
+    max_tokens: int = 1024
     startup_timeout_seconds: float = 90.0
     request_timeout_seconds: float = 120
     child_pid_file: Path | None = None
@@ -362,7 +362,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--threads", type=int, default=8)
     parser.add_argument("--context-size", type=int, default=4096)
-    parser.add_argument("--max-tokens", type=int, default=512)
+    parser.add_argument("--max-tokens", type=int, default=1024)
     parser.add_argument(
         "--startup-timeout-seconds",
         type=float,

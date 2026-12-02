@@ -119,7 +119,13 @@ def is_tracking_or_boilerplate_url(url: str) -> bool:
 
 
 def clean_email_text(text: str) -> str:
-    # 1. Truncate quoted replies and forwarded headers
+    # 1. Strip HTML conditional-comment fragments and image labels
+    text = re.sub(r"<!--\[if[^\]]*\]>.*?<!\[endif\]-->", " ", text, flags=re.IGNORECASE | re.DOTALL)
+    text = re.sub(r"<!--\[if[^\]]*\]?", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"<!\[endif\]-->", " ", text, flags=re.IGNORECASE)
+    text = re.sub(r"\[image:[^\]]*\]", " ", text, flags=re.IGNORECASE)
+
+    # 2. Truncate quoted replies and forwarded headers
     match = _QUOTED_REPLY_HEADER.search(text)
     if match:
         text = text[:match.start()]
@@ -136,19 +142,19 @@ def clean_email_text(text: str) -> str:
                 cleaned_lines.append("")
             continue
 
-        # Filter out tracking URLs
+        # Filter out standalone URLs and strip inline URLs
         if stripped.startswith("http://") or stripped.startswith("https://"):
-            if is_tracking_or_boilerplate_url(stripped):
-                continue
+            continue
+        stripped = re.sub(r"https?://\S+", "", stripped).strip()
+        if not stripped:
+            continue
 
-        # Strip inline tracking/encoded URLs embedded in text lines
-        stripped = re.sub(
-            r"https?://\S*(?:utm_|trk=|click\.|track\.|unsubscribe|mandrillapp|sendgrid|list-manage)\S*",
-            "",
+        # Filter out UI/navigation controls ("View online", "Get App", "Yes/No")
+        if re.fullmatch(
+            r"(?:view online|get app|yes|no|yes\s*/\s*no|unsubscribe|manage preferences)",
             stripped,
             flags=re.IGNORECASE,
-        ).strip()
-        if not stripped:
+        ):
             continue
 
         # Filter out boilerplate / unsubscribe / legal lines
