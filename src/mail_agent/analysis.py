@@ -135,12 +135,28 @@ class EmailAnalyzer:
         if not use_cloud:
             payload_data["attachment_findings"] = findings
 
-        response = await active_runner.run(
-            InferenceRequest(
-                task="classify_and_summarize_email",
-                content=json.dumps(payload_data, ensure_ascii=False),
+        try:
+            response = await active_runner.run(
+                InferenceRequest(
+                    task="classify_and_summarize_email",
+                    content=json.dumps(payload_data, ensure_ascii=False),
+                )
             )
-        )
+        except Exception as exc:
+            if use_cloud and self._analysis_mode == "hybrid":
+                logger.warning(
+                    "Cloud inference failed (%s); falling back to local model",
+                    type(exc).__name__,
+                )
+                payload_data["attachment_findings"] = findings
+                response = await self._runner.run(
+                    InferenceRequest(
+                        task="classify_and_summarize_email",
+                        content=json.dumps(payload_data, ensure_ascii=False),
+                    )
+                )
+            else:
+                raise
         if not response.data:
             importance = _importance(category_hint, message.text)
             warnings = signals.reasons if category_hint is MailCategory.SUSPICIOUS else ()

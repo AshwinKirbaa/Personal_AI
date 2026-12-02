@@ -16,7 +16,7 @@ from mail_agent.config import Settings
 from mail_agent.discord_bot import DiscordAgent, DiscordPyTransport
 from mail_agent.extraction import AttachmentExtractor
 from mail_agent.gmail import GmailClient
-from mail_agent.inference import InferenceRunner
+from mail_agent.inference import InferenceRunner, OpenRouterInferenceRunner
 from mail_agent.secrets import KeyringSecretStore, SecretStore
 from mail_agent.storage import Storage
 from mail_agent.supervisor import Supervisor
@@ -202,7 +202,25 @@ def _build_supervisor(settings: Settings, secrets: SecretStore) -> Supervisor:
         settings.gmail_client_secret_path, secrets, allow_interactive=False
     )
     model = InferenceRunner(tuple(shlex.split(settings.model_command, posix=False)))
-    analyzer = EmailAnalyzer(model)
+    cloud_runner = None
+    if settings.analysis_mode in {"hybrid", "cloud"}:
+        or_key = secrets.get(settings.openrouter_api_key_name)
+        if settings.analysis_mode == "cloud" and not or_key:
+            raise ValueError(
+                "OpenRouter API key is not stored in Keyring. Run setup first."
+            )
+        if or_key:
+            cloud_runner = OpenRouterInferenceRunner(
+                api_key=or_key,
+                model=settings.openrouter_model,
+                base_url=settings.openrouter_base_url,
+            )
+    analyzer = EmailAnalyzer(
+        model,
+        analysis_mode=settings.analysis_mode,
+        cloud_runner=cloud_runner,
+        notify_categories=settings.notify_categories,
+    )
     token = secrets.get(settings.discord_token_key)
     if token is None:
         raise ValueError("Discord bot token is not stored")
@@ -234,6 +252,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             secrets.set(
                 settings.discord_token_key,
                 getpass.getpass("Discord bot token: "),
+            )
+        if settings.analysis_mode in {"hybrid", "cloud"} and not secrets.get(
+            settings.openrouter_api_key_name
+        ):
+            secrets.set(
+                settings.openrouter_api_key_name,
+                getpass.getpass("OpenRouter API key: "),
             )
         validate_setup(settings, secrets)
         GmailClient.authorize(
