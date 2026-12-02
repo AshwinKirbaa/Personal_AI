@@ -369,7 +369,7 @@ async def test_permanent_inference_failure_dead_letters_and_processes_later_mess
         "SELECT status FROM processed_messages WHERE message_id = 'm1'"
     ).fetchone()
     assert row["status"] == "FAILED"
-    assert "Poll cycle heartbeat: processed=0 notified=1 skipped=0 retrying=0 failed=1" in caplog.text
+    assert "Poll cycle heartbeat: inbox_seen=2 delivered=1 excluded_non_inbox=0 duplicate=0 analysis_fallback=0 retrying=0 failed=1" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -436,4 +436,91 @@ async def test_supervisor_run_continues_after_permanent_inference_failure(tmp_pa
 
     assert polls == 2
     assert discord.started is False
+
+
+@pytest.mark.asyncio
+async def test_all_inbox_delivers_all_categories_and_excludes_sent_draft_spam_trash(
+    tmp_path: Path, caplog
+) -> None:
+    import logging
+
+    gmail = FakeGmail([])
+    discord = FakeDiscord()
+    app, store = supervisor(tmp_path, gmail, discord=discord)
+    app._delivery_mode = "all_inbox"
+    await app.poll_once(NOW)
+
+    # 4 deliverable Inbox categories (even with should_notify=False)
+    e_primary = envelope("p1").model_copy(update={"label_ids": ("INBOX", "CATEGORY_PERSONAL")})
+    e_promo = envelope("p2").model_copy(update={"label_ids": ("INBOX", "CATEGORY_PROMOTIONS")})
+    e_social = envelope("p3").model_copy(update={"label_ids": ("INBOX", "CATEGORY_SOCIAL")})
+    e_updates = envelope("p4").model_copy(update={"label_ids": ("INBOX", "CATEGORY_UPDATES")})
+    # 4 excluded non-inbox/sent/draft/spam/trash
+    e_sent = envelope("x1").model_copy(update={"label_ids": ("SENT",)})
+    e_draft = envelope("x2").model_copy(update={"label_ids": ("DRAFT",)})
+    e_spam = envelope("x3").model_copy(update={"label_ids": ("INBOX", "SPAM")})
+    e_trash = envelope("x4").model_copy(update={"label_ids": ("INBOX", "TRASH")})
+    e_no_inbox = envelope("x5").model_copy(update={"label_ids": ("CATEGORY_UPDATES",)})
+
+    for item in (e_primary, e_promo, e_social, e_updates, e_sent, e_draft, e_spam, e_trash, e_no_inbox):
+        gmail.messages[item.message_id] = item
+    gmail.changes = SyncBatch(
+        ("p1", "p2", "p3", "p4", "x1", "x2", "x3", "x4", "x5"),
+        "cursor-all-inbox",
+    )
+
+    original_analyze = app._analyzer.analyze
+
+    async def low_promo_analyze(parsed, **kwargs):
+        res = await original_analyze(parsed, **kwargs)
+        return res.model_copy(update={"should_notify": False})
+
+    app._analyzer.analyze = low_promo_analyze
+
+    with caplog.at_level(logging.INFO, logger="mail_agent.supervisor"):
+        await app.poll_once(NOW)
+        while await app.drain_alerts_once(NOW):
+            pass
+
+    assert len(discord.alerts) == 4
+    assert set(discord.alerts) == {"p1", "p2", "p3", "p4"}
+    assert store.get_sync_state().cursor == "cursor-all-inbox"
+    assert "excluded_non_inbox=5" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_all_inbox_permanent_ai_failure_sends_safe_fallback_card(tmp_path: Path) -> None:
+    from mail_agent.inference import InferenceError
+
+    gmail = FakeGmail([])
+    discord = FakeDiscord()
+    app, store = supervisor(tmp_path, gmail, discord=discord)
+    app._delivery_mode = "all_inbox"
+    app._inference_backoff_base = 0.0
+    await app.poll_once(NOW)
+
+    m1 = envelope("fb1").model_copy(
+        update={
+            "label_ids": ("INBOX",),
+            "text_body": "Your OTP 654321 for login.",
+        }
+    )
+    gmail.messages["fb1"] = m1
+    gmail.changes = SyncBatch(("fb1",), "cursor-fb")
+
+    async def always_fail(*args, **kwargs):
+        raise InferenceError("model crashed")
+
+    app._analyzer.analyze = always_fail
+
+    await app.poll_once(NOW)
+    while await app.drain_alerts_once(NOW):
+        pass
+
+    assert len(discord.alerts) == 1
+    saved = store.get_email("fb1")
+    assert saved is not None
+    assert saved.deadline_text == "Not determined"
+    assert saved.required_action == "Review the original email."
+    assert "654321" not in "\n".join(saved.key_points)
 

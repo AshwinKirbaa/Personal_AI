@@ -240,6 +240,7 @@ def _build_supervisor(settings: Settings, secrets: SecretStore) -> Supervisor:
         discord=discord,
         poll_interval_seconds=settings.poll_interval_seconds,
         backfill_days=settings.initial_backfill_days,
+        delivery_mode=settings.delivery_mode,
     )
 
 

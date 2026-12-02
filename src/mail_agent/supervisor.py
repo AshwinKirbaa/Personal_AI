@@ -16,9 +16,10 @@ from mail_agent.extraction import (
     clean_email_text,
     sanitize_html,
 )
-from mail_agent.gmail import GmailClient, HistoryExpired, gmail_url
+from mail_agent.gmail import GmailClient, HistoryExpired, gmail_url, is_deliverable_inbox
 from mail_agent.inference import InferenceError
-from mail_agent.models import EmailEnvelope, StoredEmail
+from mail_agent.models import EmailEnvelope, Importance, MailCategory, StoredEmail
+from mail_agent.safety import detect_signals, mask_sensitive
 from mail_agent.storage import Storage
 
 
@@ -35,6 +36,7 @@ class Supervisor:
         backfill_days: int = 30,
         max_inference_attempts: int = 3,
         inference_backoff_base: float = 1.0,
+        delivery_mode: str = "important",
     ) -> None:
         self._gmail = gmail
         self._storage = storage
@@ -45,6 +47,7 @@ class Supervisor:
         self._backfill_days = backfill_days
         self._max_inference_attempts = max_inference_attempts
         self._inference_backoff_base = inference_backoff_base
+        self._delivery_mode = delivery_mode
         self._stop = asyncio.Event()
 
     async def poll_once(self, now: datetime | None = None) -> None:
@@ -62,7 +65,15 @@ class Supervisor:
             await self._resync(now, notify_new=True)
             return
 
-        counts = {"processed": 0, "notified": 0, "skipped": 0, "retrying": 0, "failed": 0}
+        counts = {
+            "inbox_seen": 0,
+            "delivered": 0,
+            "excluded_non_inbox": 0,
+            "duplicate": 0,
+            "analysis_fallback": 0,
+            "retrying": 0,
+            "failed": 0,
+        }
         retried_ids: set[str] = set()
 
         for retry_id, retry_notify in self._storage.get_retryable_messages(
@@ -76,6 +87,8 @@ class Supervisor:
                 notify=retry_notify,
                 processed_at=now,
             )
+            if outcome != "excluded_non_inbox":
+                counts["inbox_seen"] += 1
             counts[outcome] += 1
 
         for message_id in dict.fromkeys(batch.message_ids):
@@ -88,14 +101,18 @@ class Supervisor:
                 notify=True,
                 processed_at=now,
             )
+            if outcome != "excluded_non_inbox":
+                counts["inbox_seen"] += 1
             counts[outcome] += 1
 
         self._storage.advance_cursor(batch.next_cursor, now)
         logger.info(
-            "Poll cycle heartbeat: processed=%d notified=%d skipped=%d retrying=%d failed=%d",
-            counts["processed"],
-            counts["notified"],
-            counts["skipped"],
+            "Poll cycle heartbeat: inbox_seen=%d delivered=%d excluded_non_inbox=%d duplicate=%d analysis_fallback=%d retrying=%d failed=%d",
+            counts["inbox_seen"],
+            counts["delivered"],
+            counts["excluded_non_inbox"],
+            counts["duplicate"],
+            counts["analysis_fallback"],
             counts["retrying"],
             counts["failed"],
         )
@@ -129,13 +146,16 @@ class Supervisor:
         notify: bool,
         processed_at: datetime,
     ) -> str:
+        if self._delivery_mode == "all_inbox" and not is_deliverable_inbox(envelope.label_ids):
+            return "excluded_non_inbox"
+
         while not self._stop.is_set():
             if not self._storage.claim_message_processing(
                 envelope.message_id,
                 processed_at,
                 max_attempts=self._max_inference_attempts,
             ):
-                return "skipped"
+                return "duplicate"
 
             try:
                 parsed = _parsed_from_envelope(envelope)
@@ -194,7 +214,9 @@ class Supervisor:
                     attachment_findings=analyzed.attachment_findings,
                 )
 
-                alert_needed = notify and analyzed.should_notify
+                alert_needed = notify and (
+                    self._delivery_mode == "all_inbox" or analyzed.should_notify
+                )
                 self._storage.save_processed_email(
                     stored,
                     cursor,
@@ -203,8 +225,7 @@ class Supervisor:
                 )
                 if not alert_needed:
                     self._storage.mark_message_completed(envelope.message_id, processed_at)
-                    return "processed"
-                return "notified"
+                return "delivered"
             except (InferenceError, TimeoutError) as exc:
                 attempts = self._storage.get_message_attempts(envelope.message_id)
                 if attempts < self._max_inference_attempts:
@@ -231,6 +252,52 @@ class Supervisor:
                         except TimeoutError:
                             pass
                     continue
+                if self._delivery_mode == "all_inbox":
+                    parsed_fallback = _parsed_from_envelope(envelope)
+                    signals = detect_signals(parsed_fallback)
+                    excerpt = mask_sensitive(parsed_fallback.text.strip()[:240])
+                    key_points = [
+                        f"From: {mask_sensitive(envelope.sender)}",
+                        f"Received: {envelope.received_at.isoformat()}",
+                    ]
+                    if excerpt:
+                        key_points.append(f"Excerpt: {excerpt}")
+                    fallback_email = StoredEmail(
+                        message_id=envelope.message_id,
+                        thread_id=envelope.thread_id,
+                        sender=envelope.sender,
+                        subject=envelope.subject,
+                        received_at=envelope.received_at,
+                        category=MailCategory.UNKNOWN,
+                        importance=Importance.HIGH if signals.has_urgent_language else Importance.MEDIUM,
+                        title=(envelope.subject or "Email without a subject").splitlines()[0][:256],
+                        objective="Automatic analysis was unavailable. Open the original email for complete details.",
+                        why_it_matters="Delivered in all_inbox mode without full AI analysis.",
+                        key_points=tuple(key_points),
+                        summary="Automatic analysis was unavailable.",
+                        relevant_content=excerpt or "Open the original email for complete details.",
+                        gmail_url=gmail_url(envelope.message_id, envelope.thread_id),
+                        deadline=None,
+                        deadline_text="Not determined",
+                        required_action="Review the original email.",
+                        risks_or_uncertainties=("AI analysis failed; details may be incomplete.",),
+                    )
+                    self._storage.save_processed_email(
+                        fallback_email,
+                        cursor,
+                        alert_required=notify,
+                        available_at=processed_at,
+                    )
+                    if not notify:
+                        self._storage.mark_message_completed(envelope.message_id, processed_at)
+                    logger.warning(
+                        "Delivered fallback card for message %s after %d failed analysis attempts (%s)",
+                        envelope.message_id,
+                        attempts,
+                        type(exc).__name__,
+                    )
+                    return "analysis_fallback"
+
                 self._storage.mark_message_failed(envelope.message_id, processed_at)
                 logger.error(
                     "Dead-lettered message %s after %d attempts (%s)",
@@ -240,6 +307,52 @@ class Supervisor:
                 )
                 return "failed"
             except Exception:
+                if self._delivery_mode == "all_inbox":
+                    parsed_fallback = _parsed_from_envelope(envelope)
+                    signals = detect_signals(parsed_fallback)
+                    excerpt = mask_sensitive(parsed_fallback.text.strip()[:240])
+                    key_points = [
+                        f"From: {mask_sensitive(envelope.sender)}",
+                        f"Received: {envelope.received_at.isoformat()}",
+                    ]
+                    if excerpt:
+                        key_points.append(f"Excerpt: {excerpt}")
+                    fallback_email = StoredEmail(
+                        message_id=envelope.message_id,
+                        thread_id=envelope.thread_id,
+                        sender=envelope.sender,
+                        subject=envelope.subject,
+                        received_at=envelope.received_at,
+                        category=MailCategory.UNKNOWN,
+                        importance=Importance.HIGH if signals.has_urgent_language else Importance.MEDIUM,
+                        title=(envelope.subject or "Email without a subject").splitlines()[0][:256],
+                        objective="Automatic analysis was unavailable. Open the original email for complete details.",
+                        why_it_matters="Delivered in all_inbox mode without full AI analysis.",
+                        key_points=tuple(key_points),
+                        summary="Automatic analysis was unavailable.",
+                        relevant_content=excerpt or "Open the original email for complete details.",
+                        gmail_url=gmail_url(envelope.message_id, envelope.thread_id),
+                        deadline=None,
+                        deadline_text="Not determined",
+                        required_action="Review the original email.",
+                        risks_or_uncertainties=("AI analysis failed; details may be incomplete.",),
+                    )
+                    self._storage.save_processed_email(
+                        fallback_email,
+                        cursor,
+                        alert_required=notify,
+                        available_at=processed_at,
+                    )
+                    if not notify:
+                        self._storage.mark_message_completed(envelope.message_id, processed_at)
+                    logger.warning(
+                        "Delivered fallback card for message %s after %d failed analysis attempts (%s)",
+                        envelope.message_id,
+                        attempts,
+                        type(exc).__name__,
+                    )
+                    return "analysis_fallback"
+
                 self._storage.mark_message_failed(envelope.message_id, processed_at)
                 raise
         return "retrying"

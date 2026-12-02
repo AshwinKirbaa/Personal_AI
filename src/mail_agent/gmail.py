@@ -242,7 +242,17 @@ def _envelope_from_resource(resource: dict) -> EmailEnvelope:
         text_body="\n".join(text_parts),
         html_body="\n".join(html_parts) or None,
         attachments=tuple(attachments),
+        label_ids=tuple(resource.get("labelIds", ())),
     )
+
+
+def is_deliverable_inbox(label_ids: tuple[str, ...]) -> bool:
+    labels = set(label_ids)
+    if "INBOX" not in labels:
+        return False
+    if labels & {"SENT", "DRAFT", "SPAM", "TRASH"}:
+        return False
+    return True
 
 
 def _build_google_transport(credentials: Any) -> "GoogleGmailTransport":
