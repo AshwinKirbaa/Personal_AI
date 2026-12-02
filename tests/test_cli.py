@@ -224,5 +224,126 @@ def test_oauth_callback_log_line_redacts_code_and_params(tmp_path: Path) -> None
     assert "state=[REDACTED]" in content
 
 
+def test_build_supervisor_wires_analysis_mode_and_notify_categories(tmp_path: Path, monkeypatch) -> None:
+    from mail_agent.cli import _build_supervisor
+    from mail_agent.gmail import GmailClient
+
+    monkeypatch.setattr(
+        GmailClient,
+        "authorize",
+        classmethod(lambda cls, *args, **kwargs: object()),
+    )
+
+    cfg = Settings.model_validate(
+        {
+            "MAIL_AGENT_GMAIL_CLIENT_SECRET_PATH": str(tmp_path / "client.json"),
+            "MAIL_AGENT_DISCORD_GUILD_ID": "10",
+            "MAIL_AGENT_DISCORD_CHANNEL_ID": "20",
+            "MAIL_AGENT_DISCORD_USER_ID": "30",
+            "MAIL_AGENT_DISCORD_TOKEN_KEY": "discord-token",
+            "MAIL_AGENT_DATA_DIR": str(tmp_path / "data"),
+            "MAIL_AGENT_MODEL_COMMAND": "llama-cli --model model.gguf",
+            "MAIL_AGENT_ANALYSIS_MODE": "local",
+            "MAIL_AGENT_NOTIFY_CATEGORIES": "security,deadline",
+        }
+    )
+    secrets = MemorySecretStore()
+    secrets.set("discord-token", "tok")
+
+    sup = _build_supervisor(cfg, secrets)
+    assert sup._analyzer._analysis_mode == "local"
+    assert sup._analyzer._notify_categories == ("security", "deadline")
+    assert sup._analyzer._cloud_runner is None
+
+    # Cloud mode fails clearly when OpenRouter key is absent
+    cloud_cfg = Settings.model_validate(
+        {
+            "MAIL_AGENT_GMAIL_CLIENT_SECRET_PATH": str(tmp_path / "client.json"),
+            "MAIL_AGENT_DISCORD_GUILD_ID": "10",
+            "MAIL_AGENT_DISCORD_CHANNEL_ID": "20",
+            "MAIL_AGENT_DISCORD_USER_ID": "30",
+            "MAIL_AGENT_DISCORD_TOKEN_KEY": "discord-token",
+            "MAIL_AGENT_DATA_DIR": str(tmp_path / "data"),
+            "MAIL_AGENT_MODEL_COMMAND": "llama-cli --model model.gguf",
+            "MAIL_AGENT_ANALYSIS_MODE": "cloud",
+        }
+    )
+    with pytest.raises(ValueError, match="OpenRouter API key"):
+        _build_supervisor(cloud_cfg, secrets)
+
+
+@pytest.mark.asyncio
+async def test_hybrid_fallback_and_openrouter_logging_safety(caplog) -> None:
+    import logging
+    from mail_agent.analysis import EmailAnalyzer
+    from mail_agent.extraction import ParsedMessage
+    from mail_agent.inference import InferenceError, InferenceResult, OpenRouterInferenceRunner
+
+    class FailingCloud:
+        async def run(self, request):
+            raise InferenceError("OpenRouter request failed with status 503")
+
+    class LocalStub:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def run(self, request):
+            self.calls += 1
+            return InferenceResult(
+                model="local",
+                data={
+                    "category": "security",
+                    "importance": "high",
+                    "summary": "Fallback summary",
+                    "relevant_content": "Fallback content",
+                    "deadline": None,
+                    "required_action": "Review account",
+                    "safety_warnings": [],
+                },
+            )
+
+    local = LocalStub()
+    analyzer = EmailAnalyzer(local, analysis_mode="hybrid", cloud_runner=FailingCloud())
+    msg = ParsedMessage(
+        message_id="m1",
+        subject="Security alert",
+        sender="no-reply@accounts.google.com",
+        recipients=("me@example.com",),
+        text="Secret email body content",
+        attachments=(),
+        raw=None,
+    )
+    with caplog.at_level(logging.WARNING):
+        res = await analyzer.analyze(msg, thread_id="t1", gmail_url="https://mail.google/m1")
+    assert local.calls == 1
+    assert res.summary == "Fallback summary"
+    assert "Secret email body content" not in caplog.text
+
+    # OpenRouter runner never logs API keys or email bodies
+    or_runner = OpenRouterInferenceRunner(api_key="sk-or-secret-key-999", max_retries=0)
+    or_runner._send_request = lambda req: (_ for _ in ()).throw(TimeoutError("timed out"))
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        with pytest.raises(InferenceError):
+            await or_runner.run(
+                __import__("mail_agent.inference", fromlist=["InferenceRequest"]).InferenceRequest(
+                    task="classify_and_summarize_email", content="PRIVATE_BODY_XYZ"
+                )
+            )
+    assert "sk-or-secret-key-999" not in caplog.text
+    assert "PRIVATE_BODY_XYZ" not in caplog.text
+
+
+def test_agent_env_uses_1024_max_tokens_and_local_mode() -> None:
+    root = Path(__file__).parents[1]
+    env_path = root / "agent.env"
+    if not env_path.exists():
+        return
+    loaded = Settings.load(env_path)
+    assert loaded.analysis_mode == "local"
+    assert "--max-tokens 1024" in loaded.model_command
+    assert "--max-tokens 512" not in loaded.model_command
+
+
 
 

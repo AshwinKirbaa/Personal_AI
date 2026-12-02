@@ -131,3 +131,84 @@ def _kill_process_tree(process: subprocess.Popen[bytes]) -> None:
         process.wait(timeout=3)
     except subprocess.TimeoutExpired:
         pass
+
+
+class OpenRouterInferenceRunner:
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str = "openai/gpt-4o-mini",
+        base_url: str = "https://openrouter.ai/api/v1",
+        timeout_seconds: float = 60.0,
+        max_retries: int = 2,
+    ) -> None:
+        if not api_key.strip():
+            raise ValueError("OpenRouter API key must not be blank")
+        self._api_key = api_key
+        self._model = model
+        self._base_url = base_url.rstrip("/")
+        self._timeout = timeout_seconds
+        self._max_retries = max_retries
+
+    async def run(self, request: InferenceRequest) -> InferenceResult:
+        import urllib.error
+        import urllib.request
+        from mail_agent.llama_worker import prompt_for_task, schema_for_task
+
+        body = json.dumps(
+            {
+                "model": self._model,
+                "messages": [
+                    {"role": "system", "content": prompt_for_task(request.task)},
+                    {"role": "user", "content": request.content},
+                ],
+                "response_format": {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": request.task,
+                        "strict": True,
+                        "schema": schema_for_task(request.task),
+                    },
+                },
+                "max_tokens": 1024,
+            }
+        ).encode("utf-8")
+
+        url = f"{self._base_url}/chat/completions"
+        last_exc: Exception | None = None
+        for attempt in range(self._max_retries + 1):
+            req = urllib.request.Request(
+                url,
+                data=body,
+                headers={
+                    "Authorization": f"Bearer {self._api_key}",
+                    "Content-Type": "application/json",
+                },
+                method="POST",
+            )
+            try:
+                raw = await asyncio.to_thread(self._send_request, req)
+                parsed = json.loads(raw)
+                content = parsed["choices"][0]["message"]["content"]
+                return InferenceResult(model=self._model, data=json.loads(content))
+            except urllib.error.HTTPError as exc:
+                last_exc = exc
+                logger.warning("OpenRouter HTTP error %s on attempt %d", exc.code, attempt + 1)
+                if exc.code < 500 and exc.code != 429:
+                    raise InferenceError(f"OpenRouter request failed with status {exc.code}") from None
+            except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, KeyError, IndexError) as exc:
+                last_exc = exc
+                logger.warning("OpenRouter transient failure (%s) on attempt %d", type(exc).__name__, attempt + 1)
+            if attempt < self._max_retries:
+                await asyncio.sleep(0.5 * (2**attempt))
+
+        raise InferenceError(
+            f"OpenRouter request failed after {self._max_retries + 1} attempts ({type(last_exc).__name__})"
+        ) from None
+
+    def _send_request(self, req: Any) -> str:
+        import urllib.request
+
+        with urllib.request.urlopen(req, timeout=self._timeout) as resp:
+            return resp.read().decode("utf-8")
