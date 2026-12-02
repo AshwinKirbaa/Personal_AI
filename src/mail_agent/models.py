@@ -67,6 +67,7 @@ class EmailEnvelope(FrozenModel):
     text_body: str
     html_body: str | None
     attachments: tuple[AttachmentMeta, ...]
+    label_ids: tuple[str, ...] = ()
 
     _timezone = field_validator("received_at")(_require_timezone)
 

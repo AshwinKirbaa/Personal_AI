@@ -147,7 +147,7 @@ class GmailClient:
         return cls(transport_factory(credentials))
 
     async def initial_backfill(self, since: datetime) -> AsyncIterator[EmailEnvelope]:
-        query = f"after:{since.astimezone(UTC):%Y/%m/%d}"
+        query = f"in:inbox -in:spam -in:trash after:{since.astimezone(UTC):%Y/%m/%d}"
         page_token: str | None = None
         while True:
             page = self._transport.list_messages(query, page_token)

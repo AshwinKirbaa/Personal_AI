@@ -33,6 +33,9 @@ class Settings(BaseSettings):
     analysis_mode: Literal["local", "hybrid", "cloud"] = Field(
         default="local", validation_alias="MAIL_AGENT_ANALYSIS_MODE"
     )
+    delivery_mode: Literal["all_inbox", "important"] = Field(
+        default="important", validation_alias="MAIL_AGENT_DELIVERY_MODE"
+    )
     openrouter_api_key_name: str = Field(
         default="openrouter-api-key", validation_alias="MAIL_AGENT_OPENROUTER_API_KEY_NAME"
     )
