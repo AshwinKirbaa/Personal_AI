@@ -154,13 +154,19 @@ class OpenRouterInferenceRunner:
     async def run(self, request: InferenceRequest) -> InferenceResult:
         import urllib.error
         import urllib.request
-        from mail_agent.llama_worker import prompt_for_task, schema_for_task
+        from mail_agent.llama_worker import schema_for_task
 
         body = json.dumps(
             {
                 "model": self._model,
                 "messages": [
-                    {"role": "system", "content": prompt_for_task(request.task)},
+                    {
+                        "role": "system",
+                        "content": (
+                            "Analyze the email JSON and return strictly valid JSON matching the schema. "
+                            "Never invent dates, years, or actions."
+                        ),
+                    },
                     {"role": "user", "content": request.content},
                 ],
                 "response_format": {
