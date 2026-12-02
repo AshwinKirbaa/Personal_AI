@@ -1,4 +1,5 @@
 import json
+import logging
 from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -13,6 +14,8 @@ from mail_agent.models import (
     StoredEmail,
 )
 from mail_agent.safety import detect_signals, mask_sensitive
+
+logger = logging.getLogger("mail_agent.analysis")
 
 
 class Answer(BaseModel):
