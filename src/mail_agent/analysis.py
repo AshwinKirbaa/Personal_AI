@@ -338,7 +338,7 @@ def _detect_action(text: str) -> str | None:
         return "Confirm attendance"
     if "apply now" in lowered:
         return "Review program details and apply if interested"
-    if "reply" in lowered:
+    if ("please reply" in lowered or "reply to" in lowered) and "do not reply" not in lowered:
         return "Reply to sender"
     return None
 
