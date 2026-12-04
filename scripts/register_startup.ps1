@@ -9,6 +9,13 @@ param(
 
 $ErrorActionPreference = "Stop"
 $resolvedExecutable = (Resolve-Path -LiteralPath $Executable).Path
+if ([System.IO.Path]::GetFileName($resolvedExecutable).ToLowerInvariant() -eq "python.exe") {
+    $pythonw = Join-Path (Split-Path -Parent $resolvedExecutable) "pythonw.exe"
+    if (-not (Test-Path -LiteralPath $pythonw)) {
+        throw "Windowless Python executable not found: $pythonw"
+    }
+    $resolvedExecutable = (Resolve-Path -LiteralPath $pythonw).Path
+}
 $resolvedConfig = (Resolve-Path -LiteralPath $ConfigPath).Path
 $workingDir = Split-Path -Parent $resolvedConfig
 $arguments = "-m mail_agent.cli --config `"$resolvedConfig`" run"

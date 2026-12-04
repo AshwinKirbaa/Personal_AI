@@ -16,7 +16,7 @@ from mail_agent.extraction import (
     clean_email_text,
     sanitize_html,
 )
-from mail_agent.gmail import GmailClient, HistoryExpired, gmail_url, is_deliverable_inbox
+from mail_agent.gmail import GmailClient, HistoryExpired, MessageNotFound, gmail_url, is_deliverable_inbox
 from mail_agent.inference import InferenceError
 from mail_agent.models import EmailEnvelope, Importance, MailCategory, StoredEmail
 from mail_agent.safety import detect_signals, mask_sensitive
@@ -70,6 +70,7 @@ class Supervisor:
             "delivered": 0,
             "excluded_non_inbox": 0,
             "duplicate": 0,
+            "missing_deleted": 0,
             "analysis_fallback": 0,
             "retrying": 0,
             "failed": 0,
@@ -80,7 +81,15 @@ class Supervisor:
             now, max_attempts=self._max_inference_attempts
         ):
             retried_ids.add(retry_id)
-            envelope = self._gmail.fetch_message(retry_id)
+            try:
+                envelope = self._gmail.fetch_message(retry_id)
+            except MessageNotFound:
+                logger.info(
+                    "Skipping missing/deleted Gmail message %s (disappeared before processing)",
+                    retry_id,
+                )
+                counts["missing_deleted"] += 1
+                continue
             outcome = await self._process(
                 envelope,
                 state.cursor,
@@ -94,7 +103,15 @@ class Supervisor:
         for message_id in dict.fromkeys(batch.message_ids):
             if message_id in retried_ids:
                 continue
-            envelope = self._gmail.fetch_message(message_id)
+            try:
+                envelope = self._gmail.fetch_message(message_id)
+            except MessageNotFound:
+                logger.info(
+                    "Skipping missing/deleted Gmail message %s (disappeared before processing)",
+                    message_id,
+                )
+                counts["missing_deleted"] += 1
+                continue
             outcome = await self._process(
                 envelope,
                 state.cursor,
@@ -107,11 +124,12 @@ class Supervisor:
 
         self._storage.advance_cursor(batch.next_cursor, now)
         logger.info(
-            "Poll cycle heartbeat: inbox_seen=%d delivered=%d excluded_non_inbox=%d duplicate=%d analysis_fallback=%d retrying=%d failed=%d",
+            "Poll cycle heartbeat: inbox_seen=%d delivered=%d excluded_non_inbox=%d duplicate=%d missing_deleted=%d analysis_fallback=%d retrying=%d failed=%d",
             counts["inbox_seen"],
             counts["delivered"],
             counts["excluded_non_inbox"],
             counts["duplicate"],
+            counts["missing_deleted"],
             counts["analysis_fallback"],
             counts["retrying"],
             counts["failed"],

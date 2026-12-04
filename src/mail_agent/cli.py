@@ -276,13 +276,18 @@ def main(argv: Sequence[str] | None = None) -> int:
         deleted = confirm_and_delete(storage)
         print("Local email data deleted." if deleted else "No data deleted.")
         return 0 if deleted else 1
-    validate_setup(settings, secrets)
     configure_logging(settings.log_path)
+    try:
+        validate_setup(settings, secrets)
+    except Exception as exc:
+        logger.exception("Supervisor startup validation failed: %s", type(exc).__name__)
+        raise
     logger.info("Initializing supervisor (data_dir: %s)", settings.data_dir)
     lock = SingleInstanceLock(settings.data_dir / "mail_agent.lock")
     if not lock.acquire():
         logger.warning("Another supervisor instance is already running; exiting.")
-        sys.stderr.write("Another supervisor instance is already running.\n")
+        if sys.stderr is not None:
+            sys.stderr.write("Another supervisor instance is already running.\n")
         return 0
 
     settings.pid_path.parent.mkdir(parents=True, exist_ok=True)
@@ -290,6 +295,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         logger.info("Starting supervisor (PID: %d)", os.getpid())
         return run_supervisor(_build_supervisor(settings, secrets))
+    except Exception as exc:
+        logger.exception("Supervisor exited with error: %s", type(exc).__name__)
+        raise
     finally:
         logger.info("Supervisor shut down; releasing locks and PID file")
         try:

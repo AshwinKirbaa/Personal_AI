@@ -64,6 +64,12 @@ class HistoryExpired(RuntimeError):
     pass
 
 
+class MessageNotFound(LookupError):
+    def __init__(self, message_id: str) -> None:
+        self.message_id = message_id
+        super().__init__(f"Gmail message not found: {message_id}")
+
+
 @dataclass(frozen=True)
 class SyncBatch:
     message_ids: tuple[str, ...]
@@ -175,7 +181,16 @@ class GmailClient:
         return SyncBatch(message_ids=tuple(seen), next_cursor=next_cursor)
 
     def fetch_message(self, message_id: str) -> EmailEnvelope:
-        return _envelope_from_resource(self._transport.get_message(message_id))
+        try:
+            resource = self._transport.get_message(message_id)
+        except Exception as exc:
+            status = getattr(getattr(exc, "resp", None), "status", None)
+            if status is None:
+                status = getattr(exc, "status_code", None)
+            if status == 404:
+                raise MessageNotFound(message_id) from exc
+            raise
+        return _envelope_from_resource(resource)
 
     def fetch_attachment(self, message_id: str, attachment_id: str) -> bytes:
         return self._transport.get_attachment(message_id, attachment_id)
