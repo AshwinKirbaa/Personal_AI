@@ -345,5 +345,42 @@ def test_agent_env_uses_1024_max_tokens_and_local_mode() -> None:
     assert "--max-tokens 512" not in loaded.model_command
 
 
+def test_background_cli_works_when_stdout_and_stderr_are_none(tmp_path: Path, monkeypatch) -> None:
+    import sys
+    from mail_agent.cli import main
+
+    cfg = tmp_path / "agent.env"
+    secret = tmp_path / "client.json"
+    secret.write_text("{}", encoding="utf-8")
+    data_dir = tmp_path / "data"
+    cfg.write_text(
+        "\n".join(
+            [
+                f"MAIL_AGENT_GMAIL_CLIENT_SECRET_PATH={secret}",
+                "MAIL_AGENT_DISCORD_GUILD_ID=10",
+                "MAIL_AGENT_DISCORD_CHANNEL_ID=20",
+                "MAIL_AGENT_DISCORD_USER_ID=30",
+                "MAIL_AGENT_DISCORD_TOKEN_KEY=discord-token",
+                f"MAIL_AGENT_DATA_DIR={data_dir}",
+                "MAIL_AGENT_MODEL_COMMAND=llama-cli --model m.gguf",
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    class FakeSecrets:
+        def get(self, key: str):
+            return "tok"
+
+    monkeypatch.setattr("mail_agent.cli.KeyringSecretStore", lambda: FakeSecrets())
+    monkeypatch.setattr("mail_agent.cli._build_supervisor", lambda s, sec: object())
+    monkeypatch.setattr("mail_agent.cli.run_supervisor", lambda sup: 0)
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+
+    assert main(["--config", str(cfg), "run"]) == 0
+    assert (data_dir / "logs" / "mail-agent.log").exists()
+
+
 
 

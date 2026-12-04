@@ -29,6 +29,8 @@ def test_register_startup_dry_run_resolves_paths_and_uses_user_logon(tmp_path: P
     executable = tmp_path / "venv" / "python.exe"
     executable.parent.mkdir()
     executable.write_bytes(b"")
+    pythonw = tmp_path / "venv" / "pythonw.exe"
+    pythonw.write_bytes(b"")
     config = tmp_path / "agent.env"
     config.write_text("settings", encoding="utf-8")
 
@@ -41,7 +43,7 @@ def test_register_startup_dry_run_resolves_paths_and_uses_user_logon(tmp_path: P
     )
 
     assert result["TaskName"] == "PersonalEmailAgent"
-    assert result["Executable"] == str(executable.resolve())
+    assert result["Executable"] == str(pythonw.resolve())
     assert result["ConfigPath"] == str(config.resolve())
     assert result["WorkingDirectory"] == str(config.resolve().parent)
     assert result["Arguments"] == f'-m mail_agent.cli --config "{config.resolve()}" run'

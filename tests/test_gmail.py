@@ -385,3 +385,28 @@ async def test_supervisor_startup_reaches_discord_after_token_refresh(tmp_path) 
     assert '"token":"new"' in store.get("gmail-oauth-credentials")
 
 
+def test_fetch_message_404_raises_message_not_found_and_preserves_other_errors() -> None:
+    from mail_agent.gmail import MessageNotFound
+
+    class HttpErr(Exception):
+        def __init__(self, status: int) -> None:
+            self.resp = type("Resp", (), {"status": status})()
+            super().__init__(f"HttpError {status}")
+
+    class TransportWithErrors(FakeTransport):
+        def __init__(self, status: int) -> None:
+            super().__init__()
+            self._status = status
+
+        def get_message(self, message_id: str) -> dict:
+            raise HttpErr(self._status)
+
+    with pytest.raises(MessageNotFound) as exc_info:
+        GmailClient(TransportWithErrors(404)).fetch_message("1a23fec9f43bb15a")
+    assert exc_info.value.message_id == "1a23fec9f43bb15a"
+
+    for status in (401, 403, 429, 500):
+        with pytest.raises(HttpErr):
+            GmailClient(TransportWithErrors(status)).fetch_message("m1")
+
+

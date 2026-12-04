@@ -369,7 +369,7 @@ async def test_permanent_inference_failure_dead_letters_and_processes_later_mess
         "SELECT status FROM processed_messages WHERE message_id = 'm1'"
     ).fetchone()
     assert row["status"] == "FAILED"
-    assert "Poll cycle heartbeat: inbox_seen=2 delivered=1 excluded_non_inbox=0 duplicate=0 analysis_fallback=0 retrying=0 failed=1" in caplog.text
+    assert "Poll cycle heartbeat: inbox_seen=2 delivered=1 excluded_non_inbox=0 duplicate=0 missing_deleted=0 analysis_fallback=0 retrying=0 failed=1" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -523,4 +523,47 @@ async def test_all_inbox_permanent_ai_failure_sends_safe_fallback_card(tmp_path:
     assert saved.deadline_text == "Not determined"
     assert saved.required_action == "Review the original email."
     assert "654321" not in "\n".join(saved.key_points)
+
+
+@pytest.mark.asyncio
+async def test_missing_deleted_message_is_skipped_and_batch_continues(
+    tmp_path: Path, caplog
+) -> None:
+    import logging
+    from mail_agent.gmail import MessageNotFound
+
+    gmail = FakeGmail([])
+    discord = FakeDiscord()
+    app, store = supervisor(tmp_path, gmail, discord=discord)
+    app._delivery_mode = "all_inbox"
+    await app.poll_once(NOW)
+
+    m_valid = envelope("m-valid").model_copy(update={"label_ids": ("INBOX",)})
+    gmail.messages["m-valid"] = m_valid
+    gmail.changes = SyncBatch(("1a23fec9f43bb15a", "m-valid"), "cursor-after-404")
+
+    original_fetch = gmail.fetch_message
+
+    def fetch_with_404(mid: str):
+        if mid == "1a23fec9f43bb15a":
+            raise MessageNotFound(mid)
+        return original_fetch(mid)
+
+    gmail.fetch_message = fetch_with_404
+
+    with caplog.at_level(logging.INFO, logger="mail_agent.supervisor"):
+        await app.poll_once(NOW)
+        while await app.drain_alerts_once(NOW):
+            pass
+
+    assert discord.alerts == ["m-valid"]
+    assert store.get_sync_state().cursor == "cursor-after-404"
+    assert store.get_email("1a23fec9f43bb15a") is None
+    assert "missing_deleted=1" in caplog.text
+
+    # Restart does not retry the missing message
+    gmail.changes = SyncBatch((), "cursor-after-404")
+    app2, _ = supervisor(tmp_path, gmail, discord=discord)
+    await app2.poll_once(NOW)
+    assert discord.alerts == ["m-valid"]
 
